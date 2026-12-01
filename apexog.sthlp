@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.22.0  2026-12-01}{...}
+{* *! version 0.22.1  2026-12-01}{...}
 {vieweralsosee "[R] cfprobit" "help cfprobit"}{...}
 {vieweralsosee "[R] cfregress" "help cfregress"}{...}
 {vieweralsosee "[R] biprobit" "help biprobit"}{...}

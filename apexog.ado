@@ -1,5 +1,5 @@
-*! apexog: APE/AIE bounds for cfprobit under plausibly exogenous IV (CHR 2012)
-*! Version 0.22.0  2026-11-15
+*! apexog: APE/AIE bounds for cfprobit under plausibly exogenous IV
+*! Version 0.22.1  2026-12-01
 *! Copyright (c) 2026 Jesper N. Wulff, Aarhus University.  Licensed under
 *! the MIT License -- see https://github.com/jespernwulff/stata-apexog
 *! SPDX-License-Identifier: MIT
@@ -7,9 +7,15 @@
 *! back-compat aie() shorthand, the Average Interaction Effect (AIE) in the
 *! style of ginteff (Radean 2023) -- in a control-function probit model,
 *! using the Conley/Hansen/Rossi (2012) UCI and LTZ frameworks.
+*! Please cite: Taylor, L., and J. N. Wulff. 2026. Plausibly Exogenous
+*! Instruments in Probit Models. arXiv:2611.23438.
 *! Documentation: help apexog, https://jespernwulff.github.io/apexog/
 *
 * Version history (user-visible changes; help apexog has the details)
+*   0.22.1  Display only, no numeric change: the results header names the
+*           method and the paper to cite (Taylor & Wulff 2026) instead of
+*           "CHR 2012"; the ltz interval line and the two ltz graph notes
+*           no longer carry an equation number.
 *   0.22.0  firststage(biprobit) accepts an AIE target: the interaction of the
 *           0/1 treatment with an exogenous moderator (binary or continuous),
 *           e.g. (d = z c.z#c.m), firststage(biprobit) target(i.d#i.m) with m
@@ -73,7 +79,8 @@
 *           perfect prediction and collinear control functions.
 *   0.15.0  gunits(pr): gamma in probability points; e(mphi).
 *   0.14.0  The ltz interval convolves sampling noise with the gamma prior
-*           (CHR 2012, eq. 7); the prior-only band is reported alongside.
+*           (the CHR local-to-zero approximation); the prior-only band is
+*           reported alongside.
 *   0.13.x  Endogenous interaction AIE, (c.d c.d#c.X = z c.z#c.X) with
 *           target(c.d#c.X) and cfinteract; factor-variable instruments
 *           reduced to full rank.
@@ -1665,10 +1672,10 @@ program apexog, eclass
         if "`header'" == "" {
             di as text _newline "{hline 78}"
             if `aie_active' {
-                di as text "Plausibly-exogenous AIE bounds (CHR 2012, UCI method)"
+                di as text "Plausibly-exogenous AIE bounds (UCI; Taylor & Wulff 2026)"
             }
             else {
-                di as text "Plausibly-exogenous APE bounds (CHR 2012, UCI method)"
+                di as text "Plausibly-exogenous APE bounds (UCI; Taylor & Wulff 2026)"
             }
             local _blopt ""
             local _binlin : list clean _binlin
@@ -2033,10 +2040,10 @@ program apexog, eclass
         if "`header'" == "" {
             di as text _newline "{hline 78}"
             if `aie_active' {
-                di as text "Plausibly-exogenous AIE bounds (CHR 2012, LTZ method, `ltz_mode' prior)"
+                di as text "Plausibly-exogenous AIE bounds (LTZ, `ltz_mode' prior; Taylor & Wulff 2026)"
             }
             else {
-                di as text "Plausibly-exogenous APE bounds (CHR 2012, LTZ method, `ltz_mode' prior)"
+                di as text "Plausibly-exogenous APE bounds (LTZ, `ltz_mode' prior; Taylor & Wulff 2026)"
             }
             local _blopt ""
             local _binlin : list clean _binlin
@@ -2139,7 +2146,7 @@ program apexog, eclass
             di as text " "
             local lvl = `level' * 100
             if `aie_active' {
-                di as text "LTZ `lvl'% interval (sampling noise convolved with prior; CHR 2012 eq. 7):"
+                di as text "LTZ `lvl'% interval (sampling noise convolved with the prior):"
                 scalar _apexogLO = _apexogLO_PCT[1, 1]
                 scalar _apexogHI = _apexogHI_PCT[1, 1]
                 di as text "    AIE(`aie_X' ## `aie_Z') `lvl'% CI = [" %9.6f _apexogLO ", " %9.6f _apexogHI "]"
@@ -2150,7 +2157,7 @@ program apexog, eclass
                 di as text "    AIE(`aie_X' ## `aie_Z') `lvl'% range = [" %9.6f _apexogLO ", " %9.6f _apexogHI "]"
             }
             else {
-                di as text "LTZ `lvl'% intervals (sampling noise convolved with prior; CHR 2012 eq. 7):"
+                di as text "LTZ `lvl'% intervals (sampling noise convolved with the prior):"
                 local j = 0
                 foreach endogvar of local varlist2 {
                     local ++j
@@ -2271,7 +2278,7 @@ program apexog, eclass
                     xtitle("delta = prior variance`_xunits'")                   ///
                     ytitle("APE / AIE (probability scale)")                     ///
                     legend(order(1 "LTZ CI" 3 "prior-only band"))               ///
-                    note("Solid: convolved LTZ CI (CHR 2012 eq. 7).  Dashed: prior-only sensitivity band." ///
+                    note("Solid: LTZ CI (sampling noise convolved with the prior).  Dashed: prior-only sensitivity band." ///
                          "Dotted horizontal line: baseline (gamma = 0) estimate.")
             }
             sort delta
@@ -2306,7 +2313,7 @@ program apexog, eclass
                     subtitle("`_subt'")                                    ///
                     xtitle("`_xt'")                                         ///
                     ytitle("Density")                                       ///
-                    note("Draws convolve sampling noise with the prior (CHR 2012 eq. 7)." ///
+                    note("Draws convolve sampling noise with the prior." ///
                          "Dashed lines: `=`level'*100'% percentile bounds; solid: baseline (gamma=0)")
             }
             twoway (histogram `_histvar', frequency)                   ///
@@ -2849,7 +2856,8 @@ mata:
 // _apexogAPESIM (N_iter x J) holds the per-draw POINT APEs/AIEs; _apexogSESIM
 // (N_iter x J) the per-draw Murphy-Topel SEs.
 //
-// The HEADLINE interval is the CHR (2012) eq. (7) LTZ confidence interval:
+// The HEADLINE interval is the CHR local-to-zero (LTZ) confidence interval
+// (eq. (7) of their 2008 working paper):
 // sampling noise convolved with the gamma prior.  Each refit at gamma_i gives
 // the bias-adjusted point estimate (the nonlinear analog of betahat - A*gamma_i),
 // so convolving per draw

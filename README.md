@@ -97,7 +97,7 @@ Factor-variable instruments (e.g. `dummy##c.eldisadv`) are supported: they are e
 - **UCI grid guard**: `uci` stops early with an actionable message when grid^(#instruments) would exceed Stata's matrix limit — use `ltz`, fewer instruments, or a coarser grid (v0.16.1).
 - **Graphing**: line plot of APE vs γ (`uci`), histogram of the convolved LTZ draws (`ltz`), or — with `graphomega()` — the CHR "bounds vs prior width" delta-sweep figure (`ltz`).
 - **Estimation command**: posts `e(b)`/`e(V)` (baseline target estimates with their full cross-target two-step covariance) and `e(sample)`, so `test`, `lincom`, `estimates store`, `... if e(sample)`, and replay all work (v0.16.0).
-- **Input validation** (v0.18.0): explicit errors instead of silent misbehaviour — a depvar not coded 0/1, overlapping variable lists, `gmin() > gmax()`, a first-stage model that does not suit the endogenous regressor's support, a first stage that drops observations; `level(95)` and `level(.95)` both accepted; `vce(cl id)` abbreviations; abbreviated variable names; the full command in `e(cmdline)`; internal objects cleaned up at exit. Validated by a 63-file sanity suite (v0.22.0) plus coverage Monte Carlos for cluster-robust inference, non-Gaussian priors, and multiple endogenous regressors.
+- **Input validation** (v0.18.0): explicit errors instead of silent misbehaviour — a depvar not coded 0/1, overlapping variable lists, `gmin() > gmax()`, a first-stage model that does not suit the endogenous regressor's support, a first stage that drops observations; `level(95)` and `level(.95)` both accepted; `vce(cl id)` abbreviations; abbreviated variable names; the full command in `e(cmdline)`; internal objects cleaned up at exit. Validated by a 63-file sanity suite (v0.22.0; v0.22.1 changes display text only) plus coverage Monte Carlos for cluster-robust inference, non-Gaussian priors, and multiple endogenous regressors.
 
 ---
 
@@ -139,7 +139,7 @@ To cite the software itself as well:
   author = {Wulff, Jesper N.},
   title  = {apexog: Plausibly Exogenous Bounds for Average Partial Effects in Binary-Outcome IV Models},
   year   = {2026},
-  note   = {R package and Stata command, version 0.22.0},
+  note   = {R package and Stata command, version 0.22.1},
   url    = {https://jespernwulff.github.io/apexog/}
 }
 ```

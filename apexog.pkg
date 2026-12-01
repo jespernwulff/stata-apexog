@@ -23,6 +23,13 @@ d   first-stage term) computed in Mata; at gamma = 0 the point estimate
 d   matches cfprobit + margins, dydx() to numerical precision and the SE
 d   differs from it by the direct term only (about 1%).
 d
+d   Features (v0.22.1):
+d     - display only, no numeric change: the results header names the
+d       method and the paper to cite (Taylor & Wulff 2026) instead of
+d       "CHR 2012", and the ltz interval line and the two ltz graph notes
+d       no longer carry an equation number.  The help file gained a
+d       Citation section.
+d
 d   Features (v0.22.0):
 d     - firststage(biprobit) accepts an AIE target: the interaction of the
 d       0/1 treatment with an exogenous moderator, binary or continuous, e.g.
