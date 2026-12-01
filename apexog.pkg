@@ -34,7 +34,7 @@ d       SE (equal to biprobit + margins).
 d     - FIX: the standard error of a binary-by-binary AIE with the
 d       control-function engine.  The Jacobian entries of the two interactors
 d       and their product were wrong through v0.21.2 (point estimates were
-d       not affected; in the validation data the corrected SE is 3% to 13%
+d       not affected; in the cases checked the corrected SE is 1% to 13%
 d       larger).  Every other result is unchanged.
 d
 d   Features (v0.21.2):

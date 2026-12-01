@@ -136,11 +136,13 @@ N({cmd:mu}, {cmd:omega}) or {opt distribution()}), recomputes the APE and its
 Murphy-Topel SE for each draw, and convolves each point APE with its sampling
 noise: APE*_i = APE_i + SE_i * eps_i, eps_i ~ N(0,1).  The reported interval
 is the percentile interval of the CONVOLVED draws -- the simulation
-implementation of CHR (2012) eq. (7), where the estimator's sampling
+implementation of the local-to-zero approximation of CHR (2012; eq. (7) of
+their 2008 working paper), where the estimator's sampling
 distribution and the exogeneity-error term A*gamma are independent and must
 be added (in the linear model this is the familiar V + A*Omega*A' interval
 reported by {help plausexog}).  As omega -> 0 the LTZ interval converges to
-the baseline gamma = 0 confidence interval, never below it.  The prior-only
+the baseline gamma = 0 confidence interval, up to the simulation error of a
+finite number of draws.  The prior-only
 spread of the point APEs (no sampling noise) is also displayed, as a
 sensitivity band, and returned in {cmd:e(lo_prior_vec)}/{cmd:e(hi_prior_vec)}.
 
@@ -208,9 +210,10 @@ alone in the clause; see {help apexog##bpaie:AIE with the bivariate probit}.
 engine (sigma_tilde = 1).{p_end}
 
 {pstd}
-{ul:Which one for a binary treatment?}  {opt probit} reproduces
-{help cfprobit} exactly and relies on Wooldridge's sufficiency assumption
-D(eps | z, d) = D(eps | GR); {opt biprobit} relies on joint normality of the
+{ul:Which one for a binary treatment?}  {opt probit} reproduces the
+{help cfprobit} estimator and relies on Wooldridge's sufficiency assumption
+D(eps | z, d) = D(eps | GR), together with a probit form for the outcome
+given GR; {opt biprobit} relies on joint normality of the
 outcome and treatment errors.  Neither set of assumptions nests the other
 (Wooldridge 2014).  Under joint normality the two-step APE is biased, and
 increasingly so in the error correlation (the large-N table under Methods),
@@ -639,7 +642,7 @@ silently wrong answer:
 {phang2}- {opt gmin()} may not exceed {opt gmax()}; {opt grid()} must be at least 2; {opt omega()} must be positive; {opt iterations()} must be at least 10.{p_end}
 {phang2}- {opt firststage(probit)} needs a 0/1 endogenous regressor, {opt firststage(fprobit)} one in [0,1], and {opt firststage(poisson)} a nonnegative one.{p_end}
 {phang2}- {opt firststage(biprobit)} needs a 0/1 endogenous regressor that is the ONLY endogenous regressor.  An AIE target must interact it with an exogenous moderator (v0.22.0).  Several endogenous regressors, the endogenous-interaction clause {cmd:(c.d c.d#c.m = ...)}, an AIE of two exogenous variables, a {cmd:c.} prefix on the treatment in {opt target()}, or {opt estimator(biprobit)} stop with an explicit message.{p_end}
-{phang2}- {ul:Nonlinear first stages are approximations.}  With {opt firststage(probit)}, {opt fprobit}, or {opt poisson} the control function is Wooldridge's (2014, 2015) generalized residual.  It is consistent for the APE under his sufficiency assumption D(eps | z, d) = D(eps | GR), which does NOT hold under joint normality of the structural errors; there the two-step APE is biased, increasingly so in the endogeneity correlation (-2.7%, -11.6%, -50.6% at error correlations 0.3, 0.5, 0.8 in the large-N check under {help apexog##gr:Methods and formulas}).  {cmd:apexog} reproduces {cmd:cfprobit} exactly, so this is a property of the estimator, not of the implementation.  For a 0/1 treatment under joint normality use {opt firststage(biprobit)}; the results header carries the same note whenever one of these first stages is used.{p_end}
+{phang2}- {ul:Nonlinear first stages are approximations.}  With {opt firststage(probit)}, {opt fprobit}, or {opt poisson} the control function is Wooldridge's (2014, 2015) generalized residual.  It is consistent for the APE under his sufficiency assumption D(eps | z, d) = D(eps | GR) and a probit form for the outcome given GR, which does NOT hold under joint normality of the structural errors; there the two-step APE is biased, increasingly so in the endogeneity correlation (-2.7%, -11.6%, -50.6% at error correlations 0.3, 0.5, 0.8 in the large-N check under {help apexog##gr:Methods and formulas}).  {cmd:apexog} reproduces {cmd:cfprobit} exactly, so this is a property of the estimator, not of the implementation.  For a 0/1 treatment under joint normality use {opt firststage(biprobit)}; the results header carries the same note whenever one of these first stages is used.{p_end}
 {phang2}- {ul:gunits(structural) is a linear-first-stage conversion.}  The sigma_tilde rescaling behind {opt gunits(structural)} (and the "1 structural-latent unit of gamma = 1/sigma_tilde latent-index units" header line) is derived for a linear first stage.  With {opt firststage(probit)}, {opt fprobit}, or {opt poisson} Monte Carlo simulations put the correct offset at the UNSCALED structural gamma (Wald coverage at the true violation 0.936 vs 0.590 for binary d and 0.949 vs 0.877 for fractional d, raw gamma vs gamma/sqrt(1 - rho^2); zero-bias offset within 5% of the structural gamma), so the option should not be used with those first stages.  {cmd:apexog} accepts the combination but prints a warning line in the results header (results unchanged), and {cmd:e(stilde)} is then the linear formula evaluated on a generalized residual, not a conversion factor.  Elicit on the index scale or with {opt gunits(pr)} instead; see {help apexog##gunits:gunits()}.{p_end}
 {phang2}- {ul:gunits(structural) uses the baseline sigma_tilde.}  The conversion is exact only at gamma = 0, and with one continuous endogenous regressor, one instrument and a linear first stage a structural value at or beyond |pi_z|/sigma_v in absolute value has no unique index-scale counterpart.  {cmd:apexog} accepts such values but prints the limit and a warning in the results header (results unchanged).  With a 0/1 regressor and a linear first stage the conversion is not derived at all, and the header warns of that instead; see {help apexog##gunits:gunits()}.{p_end}
 {phang2}- {ul:A 0/1 endogenous regressor with a linear first stage is a descriptive fit.}  The control-function model assumes a linear first stage with a normal error independent of the instruments, which a binary treatment cannot satisfy.  {cmd:apexog} accepts the combination ({cmd:(d = z)} with a 0/1 {it:d} defaults to it; {cmd:(i.d = z)} selects the probit first stage) and reports the fitted discrete change with its two-step standard error, but the results header notes that the effect is a descriptive fitted contrast without a causal interpretation or a causal coverage claim.  When a causal reading is intended use {opt firststage(biprobit)} (joint normality) or {opt firststage(probit)} (control-function sufficiency).  For a 0/1 treatment inside an interaction use {opt firststage(biprobit)} with the treatment alone in the clause and the moderator among the controls (v0.22.0); the header note says so.{p_end}
@@ -842,6 +845,7 @@ sufficiency assumption
 {p 8 8 2}D(eps | z, d) = D(eps | GR){p_end}
 
 {pstd}
+together with a probit form for Pr(y = 1 | x, d, GR)
 (Wooldridge 2015, eq. 53 and the text around it on p. 442; Wooldridge 2014,
 the discussion following his eq. 66).  That assumption is NOT implied by joint
 normality of the structural errors (eps, v): conditioning on the binary d
@@ -964,8 +968,8 @@ probability-point scale ({opt gunits(pr)}) uses m_phi from the outcome equation
 as usual.
 
 {pstd}
-{ul:LTZ interval construction.}  CHR (2012) eq. (7) approximates the
-estimator's distribution as the INDEPENDENT sum of its sampling distribution
+{ul:LTZ interval construction.}  The local-to-zero approximation of CHR (2012; eq. (7) of their 2008 working paper) treats the
+estimator's distribution as approximately the INDEPENDENT sum of its sampling distribution
 and the exogeneity-error term: betahat ~ N(beta, V) + A*gamma, gamma ~ F.
 {cmd:apexog} implements the simulation form of this on the APE/AIE scale:
 each draw refits the probit at gamma_i (giving the bias-adjusted point
