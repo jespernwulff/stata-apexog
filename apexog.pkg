@@ -8,14 +8,19 @@ d   control-function probit (cfprobit) as the target functional --
 d   rather than the latent-index coefficient targeted by Damian
 d   Clarke's plausexog (which works on ivregress 2sls).
 d
-d   With aie(X Z), the target switches to the Average Interaction
-d   Effect for the continuous-by-continuous interaction c.X##c.Z,
-d   in the style of ginteff (Radean 2023).
+d   With aie(X Z) or a target() interaction, the target switches to the
+d   Average Interaction Effect (continuous by continuous, continuous by
+d   binary, or binary by binary), in the style of ginteff (Radean 2023).
+d
+d   Please cite: Taylor, L., and J. N. Wulff. 2026. Plausibly Exogenous
+d   Instruments in Probit Models: Sensitivity Bounds for Average Partial
+d   and Interaction Effects. arXiv:2611.23438.
+d   https://doi.org/10.48550/arXiv.2611.23438
 d
 d   Inference uses the full two-step influence function (Murphy-Topel
 d   sandwich for the probit coefficients plus the effect's direct
 d   first-stage term) computed in Mata; at gamma = 0 the point estimate
-d   matches cfprobit + margins, dydx() to machine precision and the SE
+d   matches cfprobit + margins, dydx() to numerical precision and the SE
 d   differs from it by the direct term only (about 1%).
 d
 d   Features (v0.22.0):
@@ -61,8 +66,9 @@ d     - the standard error of every two-step target (APE and AIE, all
 d       first stages, cfinteract, vce(cluster)) adds the direct dependence
 d       of the effect on the estimated first-stage parameters through the
 d       control function (influence function J_beta' psi_beta + J_pi'
-d       psi_pi).  Point estimates unchanged; SEs move by about 1% in the
-d       validation designs, in either direction.  firststage(biprobit)
+d       psi_pi).  Point estimates unchanged; SEs move by about 1% (at
+d       most about 3%) at correctly specified offsets in the validation
+d       designs, in either direction.  firststage(biprobit)
 d       unaffected.
 d
 d   Features (v0.20.1):
@@ -85,10 +91,11 @@ d   Features (v0.19.1):
 d     - documentation + header warning only (no numeric change): the
 d       sigma_tilde conversion behind gunits(structural) is derived for a
 d       LINEAR first stage.  With firststage(probit|fprobit|poisson) the
-d       Table 1 Monte Carlos of the companion paper put the correct offset
-d       at the UNSCALED structural gamma (Wald coverage at the true
-d       violation 0.936 vs 0.589 for binary d and 0.950 vs 0.881 for
-d       fractional d, raw gamma vs gamma/sqrt(1-rho^2); zero-bias offset
+d       Monte Carlos of Taylor and Wulff (2026, Online Appendix B.1) put
+d       the correct offset at the UNSCALED structural gamma (Wald coverage
+d       at the true violation 0.936 vs 0.590 for binary d and 0.949 vs
+d       0.877 for fractional d on the current version, raw gamma vs
+d       gamma/sqrt(1-rho^2); zero-bias offset
 d       within 5% of the structural gamma), so gunits(structural) should
 d       not be used with those first stages: the results header now prints
 d       a warning line (results unchanged) and the help states the scope,
@@ -199,7 +206,7 @@ d Author: Jesper N. Wulff, Department of Economics and Business Economics, Aarhu
 d Support: email jwulff@econ.au.dk or https://github.com/jespernwulff/stata-apexog
 d License: MIT (https://github.com/jespernwulff/stata-apexog/blob/main/LICENSE)
 d
-d Distribution-Date: 20261116
+d Distribution-Date: 20261201
 d
 f apexog.ado
 f apexog.sthlp

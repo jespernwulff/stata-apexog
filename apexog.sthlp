@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.22.0  2026-11-15}{...}
+{* *! version 0.22.0  2026-12-01}{...}
 {vieweralsosee "[R] cfprobit" "help cfprobit"}{...}
 {vieweralsosee "[R] cfregress" "help cfregress"}{...}
 {vieweralsosee "[R] biprobit" "help biprobit"}{...}
@@ -10,6 +10,7 @@
 {viewerjumpto "Input requirements" "apexog##limits"}{...}
 {viewerjumpto "Stored results" "apexog##results"}{...}
 {viewerjumpto "Methods and formulas" "apexog##methods"}{...}
+{viewerjumpto "Citation" "apexog##citation"}{...}
 {viewerjumpto "References" "apexog##references"}{...}
 {title:Title}
 
@@ -98,7 +99,7 @@ where {it:method} is one of:
 {it:significance?}  It adapts Conley, Hansen, and Rossi's
 (2012) "Plausibly Exogenous" framework -- originally formulated for 2SLS
 coefficients -- to target the APE (probability scale) in
-{help cfprobit:cfprobit}.
+{help cfprobit:cfprobit}.  The method is developed in Taylor and Wulff (2026); see {help apexog##citation:Citation}.
 
 {pstd}
 With {opt aie(X Z)} or a {opt target()} interaction spec, the same UCI/LTZ
@@ -124,8 +125,10 @@ Two methods are available:
 {cmd:[gmin, gmax]}, the main-equation latent index is shifted by Z*gamma
 (via an {cmd:offset} term) and the APE + its delta-method standard error
 are recomputed.  Reports the union of per-gamma CIs.  This is the
-conservative interval: it provides correct coverage as long as the true
-gamma lies somewhere in {cmd:[gmin, gmax]}.
+conservative interval: in large samples it covers the effect with at least
+the nominal probability as long as the true gamma lies somewhere in
+{cmd:[gmin, gmax]} and the grid is fine enough to find the extreme limits
+(Taylor and Wulff 2026, Proposition 3).
 
 {phang}
 {cmd:ltz} -- Local-to-Zero.  Draws gamma_i from the prior (Gaussian
@@ -146,9 +149,11 @@ Standard errors are two-step: the Murphy-Topel sandwich for the probit
 coefficients (Murphy & Topel 1985) plus the direct dependence of the effect
 on the estimated first stage, computed in Mata; the results header labels
 them "SE: two-step".  At gamma = 0 the point estimate matches
-{help cfprobit:cfprobit} + {help margins:margins, dydx()} to machine
-precision, and the SE differs from that benchmark by the direct term only,
-about 1% (see Methods and formulas).  With
+{help cfprobit:cfprobit} + {help margins:margins, dydx()} to numerical
+precision (with a fractional-probit first stage the coefficients match, but
+cfprobit's post-estimation APE rebuilds the control function differently and
+is not the same number), and the SE differs from that benchmark by the direct
+term only, about 1% (see Methods and formulas).  With
 {opt firststage(biprobit)} (v0.19) the main equation is instead the recursive
 bivariate probit fit jointly with the 0/1 treatment, and the SE is the MLE
 delta method; see the Options and Methods sections for when to prefer it.
@@ -384,7 +389,7 @@ control-function product terms are ignored in sigma_tilde.{p_end}
 
 {phang2}{ul:Linear first stage only.}  The sigma_tilde conversion (and the
 always-on header line "1 structural-latent unit of gamma = 1/sigma_tilde
-latent-index units") is derived for, and exact with, a LINEAR first stage,
+latent-index units") is derived for a LINEAR first stage (and is exact there only at gamma = 0, see below),
 where the control function estimates the structural first-stage error.  With
 {opt firststage(probit)}, {opt fprobit}, or {opt poisson} it does NOT apply:
 in Monte Carlo simulations
@@ -650,7 +655,7 @@ silently wrong answer:
 {pstd}
 {cmd:apexog} is an estimation command: it posts {cmd:e(b)} (the baseline,
 gamma = 0, target estimates -- one APE per endogenous regressor, or the
-AIE), {cmd:e(V)} (their full Murphy-Topel delta-method covariance,
+AIE), {cmd:e(V)} (their full two-step delta-method covariance,
 cross-target terms included), and {cmd:e(sample)}.  {cmd:test},
 {cmd:lincom}, {cmd:estimates store}, {cmd:... if e(sample)}, and replay
 all work.  In addition it stores (common to both methods):
@@ -691,7 +696,7 @@ all work.  In addition it stores (common to both methods):
 {synopt:{cmd:e(clustvar)}}cluster variable (with {opt vce(cluster)}){p_end}
 
 {p2col 5 20 24 2: Matrices (both methods; J = number of targets)}{p_end}
-{synopt:{cmd:e(b)} / {cmd:e(V)}}baseline (gamma = 0) target estimates and their Murphy-Topel (biprobit: MLE delta-method) covariance{p_end}
+{synopt:{cmd:e(b)} / {cmd:e(V)}}baseline (gamma = 0) target estimates and their two-step (biprobit: MLE delta-method) covariance{p_end}
 {synopt:{cmd:e(baseline_ape_vec)} / {cmd:e(baseline_se_vec)}}{cmd:J x 1} baseline estimates and SEs (rows labelled by target){p_end}
 
 {pstd}
@@ -715,7 +720,7 @@ For {cmd:method = ltz}, also:
 
 {p2col 5 20 24 2: Matrices (J = number of targets)}{p_end}
 {synopt:{cmd:e(ape_sim)}}{cmd:iterations x J} per-draw point APEs/AIEs (prior only){p_end}
-{synopt:{cmd:e(se_sim)}}{cmd:iterations x J} per-draw Murphy-Topel SEs{p_end}
+{synopt:{cmd:e(se_sim)}}{cmd:iterations x J} per-draw two-step SEs{p_end}
 {synopt:{cmd:e(ape_sim_cnv)}}{cmd:iterations x J} convolved draws APE_i + SE_i*eps_i (basis of the headline CI){p_end}
 {synopt:{cmd:e(gamma_sim)}}{cmd:iterations x k} the gamma draws, one column per instrument (latent-index units, after any {opt gunits()} conversion){p_end}
 {synopt:{cmd:e(gamma_pr_sim)}}{cmd:iterations x k} exact probability-scale value of each draw at its refit (see {help apexog##gunits:gunits()}){p_end}
@@ -915,8 +920,9 @@ error correlation at the baseline fit.
 The product d*m is a regressor of the outcome equation only.  It is a
 function of the treatment and an exogenous variable, and the treatment is
 modelled jointly with the outcome, so the product needs no first stage or
-control function of its own (with the control-function engine it does, and
-that construction has no structural interpretation for a 0/1 treatment).
+control function of its own (with the control-function engine and the
+product declared as a second endogenous regressor it gets one, and that
+construction has no structural interpretation for a 0/1 treatment).
 The instruments may include the product of an instrument and the moderator,
 which then carries its own violation.  The target is the interaction contrast
 of the average structural function under joint normality:
@@ -1101,8 +1107,28 @@ The continuous-by-continuous and continuous-by-binary cases were and are
 correct.
 
 
+{marker citation}{...}
+{title:Citation}
+
+{pstd}
+If you use {cmd:apexog}, please cite the paper that develops the method:
+
+{phang}
+Taylor, L., and J. N. Wulff.  2026.
+Plausibly Exogenous Instruments in Probit Models: Sensitivity Bounds for Average Partial and Interaction Effects.
+arXiv preprint arXiv:2611.23438.
+{browse "https://doi.org/10.48550/arXiv.2611.23438":https://doi.org/10.48550/arXiv.2611.23438}
+
+
 {marker references}{...}
 {title:References}
+
+{phang}
+Taylor, L., and J. N. Wulff.  2026.
+Plausibly Exogenous Instruments in Probit Models: Sensitivity Bounds for Average Partial and Interaction Effects.
+arXiv preprint arXiv:2611.23438.
+{it:[The paper behind this command: estimands, the variance of the two-step estimator,}
+{it:coverage of the union and local-to-zero intervals, Monte Carlo evidence and three applications.]}
 
 {phang}
 Conley, T. G., C. B. Hansen, and P. E. Rossi.  2012.

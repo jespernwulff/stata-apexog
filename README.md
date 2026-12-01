@@ -4,11 +4,11 @@
 
 **Website: <https://jespernwulff.github.io/apexog/>** — getting started in Stata and in R, guides to the options, and this command's help file. The R package of the same name, [jespernwulff/apexog](https://github.com/jespernwulff/apexog), gives the same results.
 
-`apexog` extends Conley, Hansen & Rossi's (2012) "Plausibly Exogenous" framework — originally implemented for `ivregress 2sls` in Damian Clarke's [`plausexog`](https://github.com/damiancclarke/plausexog) — to nonlinear control-function settings (Stata's `cfprobit`).  It answers the question:
+`apexog` implements the method of Taylor & Wulff (2026), [arXiv:2611.23438](https://arxiv.org/abs/2611.23438), which extends Conley, Hansen & Rossi's (2012) "Plausibly Exogenous" framework — originally implemented for `ivregress 2sls` in Damian Clarke's [`plausexog`](https://github.com/damiancclarke/plausexog) — to nonlinear control-function settings (Stata's `cfprobit`).  It answers the question:
 
 > *How much exclusion-restriction violation γ ≠ 0 would it take to bring the APE (or AIE) down to zero, or to lose significance?*
 
-Inference uses the closed-form **two-step influence function** of the effect, computed in Mata: the Murphy-Topel sandwich for the probit coefficients plus the effect's direct dependence on the estimated first stage through the control function. At γ = 0 the point estimate matches `cfprobit` + `margins, dydx()` to machine precision; the standard error differs from that benchmark by the direct term (about 1%), which `margins` omits because it treats the stored control function as a fixed regressor.
+Inference uses the closed-form **two-step influence function** of the effect, computed in Mata: the Murphy-Topel sandwich for the probit coefficients plus the effect's direct dependence on the estimated first stage through the control function. At γ = 0 the point estimate matches `cfprobit` + `margins, dydx()` to numerical precision (with a fractional-probit first stage the coefficients match, but `cfprobit`'s post-estimation APE rebuilds the control function differently); the standard error differs from that benchmark by the direct term (about 1%), which `margins` omits because it treats the stored control function as a fixed regressor.
 
 ---
 
@@ -87,16 +87,16 @@ Factor-variable instruments (e.g. `dummy##c.eldisadv`) are supported: they are e
   - `target(d)`, `target(c.d)` — APE for that endog
   - `target(d1 d2)` — APE for both
   - `target(c.X#i.d)` — AIE for the interaction (prefixes drive the formula)
-- **Endogenous-interaction AIE**: keep the treatment alone in its clause with the moderator-interacted instruments listed, `(c.d = z c.z#c.X)`, so that its control function covers the product; or declare the treatment × moderator interaction as a second instrumented endogenous regressor — `(c.d c.d#c.X = z c.z#c.X)` with `target(c.d#c.X)` — with the control-function product (`cfinteract`) added automatically. The second form matches `cfprobit` + `ginteff` to machine precision.
+- **Endogenous-interaction AIE**: keep the treatment alone in its clause with the moderator-interacted instruments listed, `(c.d = z c.z#c.X)`, so that its control function covers the product; or declare the treatment × moderator interaction as a second instrumented endogenous regressor — `(c.d c.d#c.X = z c.z#c.X)` with `target(c.d#c.X)` — with the control-function product (`cfinteract`) added automatically. The second form reproduces the `cfprobit` fit, and its AIE equals `ginteff` on the manually decomposed probit to eleven decimals.
 - **Factor-variable instruments** are expanded and cleaned to full rank (base/collinear terms dropped); a single `gmin`/`gmax`/`mu`/`omega` value broadcasts to all instruments.
 - **Auto-detection** of binary endogenous regressors → discrete-change APE. With a linear first stage such a fit is a descriptive contrast, not a causal estimate, and the results header says so (v0.21.2); use `firststage(biprobit)` or `firststage(probit)` when a causal reading is intended.
 - **LTZ priors**: Gaussian via `mu()` + `omega()`, or non-Gaussian via `distribution(normal | uniform | chi2 | t | gamma | poisson | special)`.
-- **Gamma units**: γ enters as an offset on the probit-index scale; `gunits(latent|pr|structural)` says which of the three elicitation scales your numbers live on. `gunits(pr)` takes **probability points** (the instrument's direct effect on Pr(y=1), the scale of `plausexog` run on a binary outcome; divided internally by m̂ = mean φ(η̂) from the baseline fit). `gunits(structural)` takes **structural-latent units** (total error variance 1, the scale simulation DGPs and textbook latent-variable models are written on; divided by σ̃ = (1 + b_cf′ V̂(ĉ) b_cf)^(−1/2), estimated from the control-function coefficients). Feeding a structural-units prior unrescaled costs coverage (2Φ(zσ̃)−1 instead of 1−α). Both factors are printed in the header and returned in `e(mphi)` / `e(stilde)` (v0.15.0, v0.17.0). The σ̃ conversion is derived for a linear first stage; with a `probit`, `fprobit`, or `poisson` first stage `gunits(structural)` prints a warning line (v0.19.1). Since v0.21.2 the header also states that the conversion uses the baseline σ̃, which is exact only at γ = 0, and, for one continuous endogenous regressor with one instrument and a linear first stage, prints the limit |π_z|/σ_v below which a structural value has a unique index-scale counterpart (stored in `e(gs_max)`), with a warning when the `uci` box or the `ltz` prior draws reach it.
+- **Gamma units**: γ enters as an offset on the probit-index scale; `gunits(latent|pr|structural)` says which of the three elicitation scales your numbers live on. `gunits(pr)` takes **probability points** (the instrument's direct effect on Pr(y=1), the scale of `plausexog` run on a binary outcome; divided internally by m̂ = mean φ(η̂) from the baseline fit). `gunits(structural)` takes **structural-latent units** (total error variance 1, the scale simulation DGPs and textbook latent-variable models are written on; divided by σ̃ = (1 + b_cf′ V̂(ĉ) b_cf)^(−1/2), estimated from the control-function coefficients). Feeding a structural-units prior unrescaled costs coverage (with a wide Gaussian prior it approaches 2Φ(zσ̃)−1 instead of 1−α). Both factors are printed in the header and returned in `e(mphi)` / `e(stilde)` (v0.15.0, v0.17.0). The σ̃ conversion is derived for a linear first stage; with a `probit`, `fprobit`, or `poisson` first stage `gunits(structural)` prints a warning line (v0.19.1). Since v0.21.2 the header also states that the conversion uses the baseline σ̃, which is exact only at γ = 0, and, for one continuous endogenous regressor with one instrument and a linear first stage, prints the limit |π_z|/σ_v below which a structural value has a unique index-scale counterpart (stored in `e(gs_max)`), with a warning when the `uci` box or the `ltz` prior draws reach it.
 - **Exact probability scale** (v0.20.0): `gunits(pr)` converts the values you type to first order, but every refit also reports the **exact** probability-scale value of each instrument's violation — the average change in Pr(y=1) when a 0/1 instrument switches on, or the average derivative for a continuous one, from the refitted model. `uci` stores it in `e(grid_pr)` and prints the exact range beside each γ range (with `gunits(pr) graph` the x-axis is the exact scale); `ltz` stores the draws in `e(gamma_sim)` and their exact values in `e(gamma_pr_sim)`. On an outcome near 0 or 1 the two can differ by about 10% for a large violation; with a linear first stage, a continuous instrument and an exactly identified model they coincide.
-- **Inference**: two-step influence function of the effect (Murphy-Topel sandwich plus, since v0.21.0, the direct first-stage term; point estimates unchanged, standard errors move by about 1% in the validation designs, in either direction; labelled `SE: two-step` in the results header since v0.21.2); `vce(robust)` (default), `vce(cluster <id>)` with a numeric or string id (`e(N_clust)`, `e(clustvar)`). Since v0.20.1 the APE standard error with `cfinteract` also carries the sampling variance of the control-function-product coefficients (earlier versions left those Jacobian entries at zero; the AIE target and every model without `cfinteract` are unaffected). Since v0.22.0 the standard error of a binary-by-binary AIE from the control-function engine evaluates its Jacobian at the counterfactual values of the two variables and their product, as the formula requires; versions 0.9 to 0.21.2 used deviations from the observed values. Point estimates are unchanged; the reported standard error rose by 1% to 13% in the cases checked. Other AIE types and the APE were not affected.
+- **Inference**: two-step influence function of the effect (Murphy-Topel sandwich plus, since v0.21.0, the direct first-stage term; point estimates unchanged, standard errors move by about 1%, at most about 3%, at correctly specified offsets in the validation designs, in either direction; labelled `SE: two-step` in the results header since v0.21.2); `vce(robust)` (default), `vce(cluster <id>)` with a numeric or string id (`e(N_clust)`, `e(clustvar)`). Since v0.20.1 the APE standard error with `cfinteract` also carries the sampling variance of the control-function-product coefficients (earlier versions left those Jacobian entries at zero; the AIE target and every model without `cfinteract` are unaffected). Since v0.22.0 the standard error of a binary-by-binary AIE from the control-function engine evaluates its Jacobian at the counterfactual values of the two variables and their product, as the formula requires; versions 0.9 to 0.21.2 used deviations from the observed values. Point estimates are unchanged; the reported standard error rose by 1% to 13% in the cases checked. Other AIE types and the APE were not affected.
 - **UCI grid guard**: `uci` stops early with an actionable message when grid^(#instruments) would exceed Stata's matrix limit — use `ltz`, fewer instruments, or a coarser grid (v0.16.1).
 - **Graphing**: line plot of APE vs γ (`uci`), histogram of the convolved LTZ draws (`ltz`), or — with `graphomega()` — the CHR "bounds vs prior width" delta-sweep figure (`ltz`).
-- **Estimation command**: posts `e(b)`/`e(V)` (baseline target estimates with full cross-target Murphy-Topel covariance) and `e(sample)`, so `test`, `lincom`, `estimates store`, `... if e(sample)`, and replay all work (v0.16.0).
+- **Estimation command**: posts `e(b)`/`e(V)` (baseline target estimates with their full cross-target two-step covariance) and `e(sample)`, so `test`, `lincom`, `estimates store`, `... if e(sample)`, and replay all work (v0.16.0).
 - **Input validation** (v0.18.0): explicit errors instead of silent misbehaviour — a depvar not coded 0/1, overlapping variable lists, `gmin() > gmax()`, a first-stage model that does not suit the endogenous regressor's support, a first stage that drops observations; `level(95)` and `level(.95)` both accepted; `vce(cl id)` abbreviations; abbreviated variable names; the full command in `e(cmdline)`; internal objects cleaned up at exit. Validated by a 63-file sanity suite (v0.22.0) plus coverage Monte Carlos for cluster-robust inference, non-Gaussian priors, and multiple endogenous regressors.
 
 ---
@@ -115,18 +115,38 @@ The help file documents every option, both methods, the Mata internals (Murphy-T
 
 ## Citation
 
-If you use `apexog` in published work, please cite the methodology paper and (optionally) the package:
+If you use `apexog` in published work, please cite the paper that develops the method:
 
-> Conley, T. G., Hansen, C. B., & Rossi, P. E. (2012). Plausibly Exogenous. *Review of Economics and Statistics*, 94(1), 260–272. [DOI:10.1162/REST_a_00139](https://doi.org/10.1162/REST_a_00139)
+> Taylor, L., & Wulff, J. N. (2026). Plausibly exogenous instruments in probit models: Sensitivity bounds for average partial and interaction effects. *arXiv preprint* arXiv:2611.23438. [DOI:10.48550/arXiv.2611.23438](https://doi.org/10.48550/arXiv.2611.23438)
 
 ```bibtex
-@misc{apexog,
-  author = {Wulff, Jesper},
-  title  = {apexog: APE/AIE bounds in cfprobit under plausibly-exogenous IVs},
-  year   = {2026},
-  url    = {https://github.com/jespernwulff/stata-apexog}
+@misc{taylor_wulff_2026,
+  author        = {Taylor, Luke and Wulff, Jesper N.},
+  title         = {Plausibly Exogenous Instruments in Probit Models: Sensitivity Bounds for Average Partial and Interaction Effects},
+  year          = {2026},
+  eprint        = {2611.23438},
+  archivePrefix = {arXiv},
+  primaryClass  = {econ.EM},
+  doi           = {10.48550/arXiv.2611.23438},
+  url           = {https://arxiv.org/abs/2611.23438}
 }
 ```
+
+To cite the software itself as well:
+
+```bibtex
+@manual{apexog,
+  author = {Wulff, Jesper N.},
+  title  = {apexog: Plausibly Exogenous Bounds for Average Partial Effects in Binary-Outcome IV Models},
+  year   = {2026},
+  note   = {R package and Stata command, version 0.22.0},
+  url    = {https://jespernwulff.github.io/apexog/}
+}
+```
+
+The framework that the paper extends is due to:
+
+> Conley, T. G., Hansen, C. B., & Rossi, P. E. (2012). Plausibly Exogenous. *Review of Economics and Statistics*, 94(1), 260–272. [DOI:10.1162/REST_a_00139](https://doi.org/10.1162/REST_a_00139)
 
 The companion to the linear-2SLS version of the same framework is Damian Clarke's [`plausexog`](https://github.com/damiancclarke/plausexog).
 
