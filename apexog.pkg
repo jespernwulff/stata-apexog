@@ -23,6 +23,35 @@ d   first-stage term) computed in Mata; at gamma = 0 the point estimate
 d   matches cfprobit + margins, dydx() to numerical precision and the SE
 d   differs from it by the direct term only (about 1%).
 d
+d   Features (v0.23.0):
+d     Fixes from a code audit.  Specifications that were handled correctly
+d     before give the same results.  Results that change:
+d     - two or more endogenous regressors with the AIE of one of them in
+d       the single-clause form: the product is kept out of every first
+d       stage (it was left in those of the other regressors, which biased
+d       the AIE).
+d     - (d c.d#c.x = z c.z#c.x) without an AIE target: APE(d) includes the
+d       interaction, as margins, dydx(d) does.
+d     - AIE with other controls that contain an interactor (c.x#c.x,
+d       c.x#i.g): these terms enter the effect.
+d     - controls typed after the parentheses are used (they were dropped).
+d     - c.x##c.w or i.m among the controls together with the AIE of the
+d       same variables works (wrong standard error, or an error, before).
+d     - seed() restores the caller's random-number state, so it is safe
+d       inside bootstrap, simulate and loops.
+d     Now refused with an explanation: functions of an endogenous regressor
+d     among the controls or instruments; an i. prefix in an interaction on
+d     a variable that is not 0/1; an AIE that the data do not identify;
+d     distribution() with graphomega(), and iterations() above
+d     c(max_matsize), before any fit.
+d     Fits that probit stops with r(430) are finished with exact Newton
+d     steps; fits still lost are counted in e(n_failed) and reported.
+d     Complete separation no longer gives an effect of 0 with SE 0, and a
+d     bivariate probit whose error correlation ends at -1 or 1 is a lost
+d     fit (its SE is not valid).
+d     Models without controls work; distribution(special) works in
+d     samples of any size; the sweep and the graphs follow target().
+d
 d   Features (v0.22.1):
 d     - display only, no numeric change: the results header names the
 d       method and the paper to cite (Taylor & Wulff 2026) instead of
@@ -213,7 +242,7 @@ d Author: Jesper N. Wulff, Department of Economics and Business Economics, Aarhu
 d Support: email jwulff@econ.au.dk or https://github.com/jespernwulff/stata-apexog
 d License: MIT (https://github.com/jespernwulff/stata-apexog/blob/main/LICENSE)
 d
-d Distribution-Date: 20261201
+d Distribution-Date: 20261223
 d
 f apexog.ado
 f apexog.sthlp

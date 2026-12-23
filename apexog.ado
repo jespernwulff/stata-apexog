@@ -1,5 +1,5 @@
 *! apexog: APE/AIE bounds for cfprobit under plausibly exogenous IV
-*! Version 0.22.1  2026-12-01
+*! Version 0.23.0  2026-12-23
 *! Copyright (c) 2026 Jesper N. Wulff, Aarhus University.  Licensed under
 *! the MIT License -- see https://github.com/jespernwulff/stata-apexog
 *! SPDX-License-Identifier: MIT
@@ -12,6 +12,35 @@
 *! Documentation: help apexog, https://jespernwulff.github.io/apexog/
 *
 * Version history (user-visible changes; help apexog has the details)
+*   0.23.0  Fixes from a code audit.  Specifications that were handled
+*           correctly before give the same results.
+*           Results that change:
+*           - Two or more endogenous regressors with the AIE of one of them in
+*             the single-clause form: the product is now kept out of EVERY
+*             first stage (it was left in those of the other regressors).
+*           - (d c.d#c.x = ...) without an AIE target: APE(d) now includes the
+*             interaction, and the product is no longer listed as a target.
+*           - AIE with controls that contain an interactor in another product
+*             or power (c.x#c.x, c.x#i.g): these terms now enter the AIE.
+*           - Controls typed after the parentheses are used (they were dropped).
+*           - c.x##c.w or i.m among the controls with the AIE of the same
+*             variables works (it gave a wrong SE, or an unclear error).
+*           - seed(): the caller's random-number state is restored afterwards,
+*             so seed() is safe inside bootstrap, simulate and loops.
+*           Now refused with an explanation: a product with an endogenous
+*           regressor among the controls or instruments; an i. prefix in an
+*           interaction on a variable that is not 0/1; an AIE that the data do
+*           not identify (e.g. a moderator absorbed by group dummies); one
+*           endogenous regressor in two clauses; distribution() with
+*           graphomega(), and iterations() above c(max_matsize), before any fit.
+*           Failed fits: a probit that stalls with r(430) is finished with
+*           exact Newton steps; grid points and draws still lost are counted
+*           in e(n_failed) and reported.  Complete separation is a failed fit
+*           (it gave an effect of 0 with SE 0), and so is a bivariate probit
+*           whose error correlation ends at -1 or 1.  Models without controls
+*           work.
+*           distribution(special) works in samples of any size.  The sweep and
+*           the graphs follow target().  Break stops the command.
 *   0.22.1  Display only, no numeric change: the results header names the
 *           method and the paper to cite (Taylor & Wulff 2026) instead of
 *           "CHR 2012"; the ltz interval line and the two ltz graph notes
@@ -109,6 +138,8 @@ cap program drop apexog
 cap program drop _apexogfit
 cap program drop _apexogerr
 cap program drop _apexogclean
+cap program drop _apexogrun
+cap program drop _apexogna
 
 program apexog, eclass
     version 18
@@ -125,6 +156,23 @@ program apexog, eclass
         ereturn display, `_rlvl'
         exit
     }
+    * v0.23.0: a shell around the command proper (_apexogrun), so that the
+    * internal _apexog* objects are dropped and, when seed() was used, the
+    * caller's random-number state is restored on EVERY exit, errors included.
+    * Without the restore, seed() inside bootstrap: or a simulation loop reset
+    * the stream that draws the next resample.
+    local _rng0 "`c(rngstate)'"
+    capture scalar drop _apexogSEEDED
+    capture noisily _apexogrun `0'
+    local _rc = _rc
+    capture confirm scalar _apexogSEEDED
+    if _rc == 0 set rngstate `_rng0'
+    _apexogclean
+    exit `_rc'
+end
+
+program _apexogrun, eclass
+    version 18
     * Full command line (before `syntax' consumes it), for e(cmdline).
     local _cmdline_full `"`0'"'
     #delimit ;
@@ -230,7 +278,17 @@ program apexog, eclass
     local aieendog_Xpfx ""
     local aieendog_Zpfx ""
     local aieendog_spec ""
-    while `"`1'"' == "(" {
+    while `"`1'"' != "" {
+        if `"`1'"' != "(" {
+            * v0.23.0: controls may also follow (or stand between) the clauses,
+            * as in ivregress; they were silently dropped before.
+            if inlist(`"`1'"', ")", "=", ",") {
+                _apexogerr "Unexpected `1' after clause `n_clauses'.  Use: METHOD depvar [exog] (endog = iv) [, opts]"
+            }
+            local varlist1 `varlist1' `1'
+            macro shift
+            continue
+        }
         local ++n_clauses
         macro shift               // skip (
         local endog_`n_clauses' ""
@@ -308,6 +366,8 @@ program apexog, eclass
                     local _f2 "c"
                     local _b2 = substr("`_o2'",3,.)
                 }
+                unab _b1 : `_b1'
+                unab _b2 : `_b2'
                 confirm numeric variable `_b1'
                 confirm numeric variable `_b2'
                 tempvar _ixz
@@ -355,12 +415,25 @@ program apexog, eclass
         _apexogerr "No clauses found.  Use: METHOD yvar [exog] (endog = iv) [, opts]"
     }
 
-    * Expand exog (fvunab first: abbreviations resolve, bad names error early)
+    local _dupd : list dups all_endog
+    if "`_dupd'" != "" {
+        _apexogerr "Endogenous regressor(s) listed in more than one clause: `_dupd'.  Give each one a single clause with all its instruments."
+    }
+
+    * Expand exog (fvunab first: abbreviations resolve, bad names error early).
+    * v0.23.0: an empty list is allowed (fvexpand rejects it); c.x is stored as
+    * x; repeated terms (x c.x##c.w lists x twice) are kept once.
     if "`varlist1'" != "" {
         fvunab varlist1 : `varlist1'
+        fvexpand `varlist1'
+        local _vl1 ""
+        foreach _t in `r(varlist)' {
+            _ms_parse_parts `_t'
+            if "`r(type)'" == "variable" & "`r(ts_op)'" == "" local _vl1 `_vl1' `r(name)'
+            else                                              local _vl1 `_vl1' `_t'
+        }
+        local varlist1 : list uniq _vl1
     }
-    fvexpand `varlist1'
-    local varlist1 `r(varlist)'
 
     * Build varlist2 (all endogs in order) and varlist_iv (UNIQUE IVs in order)
     local varlist2 : list uniq all_endog
@@ -389,6 +462,39 @@ program apexog, eclass
     local _ovl : list varlist2 & varlist_iv
     if "`_ovl'" != "" {
         _apexogerr "Variable(s) listed as both endogenous regressor and instrument: `_ovl'."
+    }
+    * v0.23.0: the same, for variables hidden in a factor or product term.
+    * (Products of an endogenous regressor among the CONTROLS are checked after
+    * the AIE target is known: the target's own product is allowed there.)
+    * _apexogbase keeps L.d apart from d: a lag is a different variable.
+    _apexogbase `varlist_iv'
+    local _ivbase `r(vars)'
+    local _exbase ""
+    if "`varlist1'" != "" {
+        _apexogbase `varlist1'
+        local _exbase `r(vars)'
+    }
+    local _ovl : list varlist2 & _ivbase
+    if "`_ovl'" != "" {
+        _apexogerr "An instrument contains the endogenous regressor(s) `_ovl', e.g. in a product; such an instrument cannot be exogenous."
+    }
+    local _yin_x : list yvar in _exbase
+    local _yin_z : list yvar in _ivbase
+    if `_yin_x' | `_yin_z' {
+        _apexogerr "The dependent variable `yvar' also appears among the regressors or instruments."
+    }
+
+    * v0.23.0: tlist = the regressors that can be APE targets.  The product of a
+    * declared interaction (d c.d#c.x = ...) is not one: a change in d moves the
+    * product too, so its coefficient belongs to the APE of d.
+    local tlist : list varlist2 - aieendog_tempvar
+    local count_t : word count `tlist'
+    if "`aieendog_tempvar'" != "" {
+        local _ain : list aieendog_X in tlist
+        local _bin : list aieendog_Z in tlist
+        if !`_ain' & !`_bin' {
+            _apexogerr "The endogenous interaction `aieendog_spec' needs its endogenous variable as a regressor of its own, e.g. (d c.d#c.x = z c.z#c.x)."
+        }
     }
 
     * Build per-endog: which clause does this endog belong to, hence its IV list,
@@ -490,6 +596,12 @@ program apexog, eclass
     markout `touse' `yvar' `varlist1' `varlist2' `varlist_iv' `aieendog_tempvar' `clustvar'
     qui count if `touse'
     if r(N) == 0 _apexogerr "No observations remain after if/in and missing-data filtering."
+    * v0.23.0: i. inside a declared interaction means a 0/1 variable
+    foreach _s in X Z {
+        if "`aieendog_`_s'pfx'" == "i" {
+            _apexogchk01 `aieendog_`_s'' `touse' "`aieendog_spec'"
+        }
+    }
     * exog controls as plain tempvars (collinearity baseline)
     local _ctrl_tv ""
     foreach _c of local varlist1 {
@@ -713,7 +825,7 @@ program apexog, eclass
     *
     *   aie() and target() are mutually exclusive; aie() is the back-compat
     *   shorthand and gets internally translated to a target() AIE spec below.
-    forvalues k = 1/`count2' {
+    forvalues k = 1/`count_t' {
         local target_endog_`k' = 1     // default: every endog is a target
     }
     * AIE-from-target() info, populated only if target() carries a # spec
@@ -775,9 +887,10 @@ program apexog, eclass
                 local _right_bare = substr("`_right'", 3, .)
             }
             * Validate both are in the regressor set (unabbreviate first).
+            * v0.23.0: compared by variable, so i.m among the controls counts.
             unab _left_bare  : `_left_bare'
             unab _right_bare : `_right_bare'
-            local _allvars `varlist1' `varlist2'
+            local _allvars `_exbase' `tlist'
             local _xin : list _left_bare in _allvars
             local _zin : list _right_bare in _allvars
             if !`_xin' _apexogerr "target(): interactor '`_left_bare'' is not in the regressor list (`_allvars')."
@@ -791,14 +904,14 @@ program apexog, eclass
             local target_aie_spec  "`_left'#`_right'"
 
             * Disable per-endog APE display (we're in AIE mode).
-            forvalues k = 1/`count2' {
+            forvalues k = 1/`count_t' {
                 local target_endog_`k' = 0
             }
             local target_list ""
         }
         else {
             *--- APE branch via target() (Phase 1 behavior) --------------------
-            forvalues k = 1/`count2' {
+            forvalues k = 1/`count_t' {
                 local target_endog_`k' = 0
             }
             local _target_clean ""
@@ -809,7 +922,7 @@ program apexog, eclass
                 capture unab _bare : `_bare'
                 local _matched = 0
                 local _k = 0
-                foreach _e of local varlist2 {
+                foreach _e of local tlist {
                     local ++_k
                     if "`_e'" == "`_bare'" {
                         local target_endog_`_k' = 1
@@ -819,7 +932,7 @@ program apexog, eclass
                     }
                 }
                 if !`_matched' {
-                    _apexogerr "target() APE spec '`_spec'' (bare: `_bare') is not in the endogenous regressor list (`varlist2')."
+                    _apexogerr "target() APE spec '`_spec'' (bare: `_bare') is not in the endogenous regressor list (`tlist')."
                 }
             }
             local target_list : list clean _target_clean
@@ -827,12 +940,18 @@ program apexog, eclass
     }
     else {
         * Default: all endogs are targets; build display list
-        local target_list "`varlist2'"
+        local target_list "`tlist'"
     }
-    * Count active APE targets (irrelevant when target_is_aie=1).
+    * Count active APE targets (irrelevant when target_is_aie=1).  v0.23.0:
+    * _t1 = position of the FIRST selected target, which the delta sweep and the
+    * graphs follow (they always used the first endogenous regressor before).
     local n_active_targets = 0
-    forvalues k = 1/`count2' {
-        if `target_endog_`k'' local ++n_active_targets
+    local _t1 = 1
+    forvalues k = `count_t'(-1)1 {
+        if `target_endog_`k'' {
+            local ++n_active_targets
+            local _t1 = `k'
+        }
     }
     if !`target_is_aie' & `n_active_targets' < 1 {
         _apexogerr "Internal: no active APE targets after parsing target() option."
@@ -996,7 +1115,35 @@ program apexog, eclass
             }
         }
         if `iterations' < 10 _apexogerr "iterations() must be >= 10."
-        if "`seed'" != "" set seed `seed'
+        * v0.23.0: refused here, before any fit (the draws are returned in Stata
+        * matrices, which have at most c(max_matsize) rows)
+        if `iterations' > c(max_matsize) {
+            _apexogerr "iterations(`iterations') is above the matrix limit c(max_matsize) = `c(max_matsize)' of this edition of Stata (the draws are returned in e()).  Use iterations(`c(max_matsize)') or fewer."
+        }
+        local n_sweep : word count `graphomega'
+        if `n_sweep' == 0 & "`graphmu'`graphdelta'" != "" {
+            _apexogerr "graphmu()/graphdelta() need graphomega()."
+        }
+        if `n_sweep' > 0 {
+            if "`ltz_mode'" != "gaussian" {
+                _apexogerr "graphomega() requires the Gaussian mu()/omega() prior (not distribution())."
+            }
+            local n_smu : word count `graphmu'
+            if `n_smu' > 0 & `n_smu' != `n_sweep' {
+                _apexogerr "graphmu() must have as many values as graphomega()."
+            }
+            local n_sd : word count `graphdelta'
+            if `n_sd' > 0 & `n_sd' != `n_sweep' {
+                _apexogerr "graphdelta() must have as many values as graphomega()."
+            }
+            foreach _om of numlist `graphomega' {
+                if `_om' <= 0 _apexogerr "graphomega() values must be > 0."
+            }
+        }
+        if "`seed'" != "" {
+            scalar _apexogSEEDED = 1       // tells the shell to restore the state
+            set seed `seed'
+        }
     }
 
     local dvar : word 1 of `varlist2'
@@ -1079,12 +1226,39 @@ program apexog, eclass
             _apexogerr "The two AIE interactors must be distinct variables; got `aie_X' twice."
         }
 
-        * Validate both interactors are somewhere in the regressor set.
-        local _allvars `varlist1' `varlist2'
-        local _xin : list aie_X in _allvars
-        local _zin : list aie_Z in _allvars
-        if !`_xin' _apexogerr "AIE interactor `aie_X' must appear in the regressor list (exog or endog)."
-        if !`_zin' _apexogerr "AIE interactor `aie_Z' must appear in the regressor list (exog or endog)."
+        * Validate both interactors are somewhere in the regressor set, as main
+        * effects.  v0.23.0: an exogenous 0/1 interactor written as i.m (or
+        * inside i.m##c.x) is accepted; its level terms are replaced by m itself,
+        * the same column (up to the constant for ib1.m).
+        foreach _s in X Z {
+            local _v "`aie_`_s''"
+            local _ven : list _v in tlist
+            if `_ven' continue
+            local _lev ""
+            local _pln : list _v in varlist1
+            foreach _t of local varlist1 {
+                _ms_parse_parts `_t'
+                if "`r(type)'" == "factor" & "`r(name)'" == "`_v'" local _lev `_lev' `_t'
+            }
+            if "`_lev'" != "" {
+                qui count if `touse' & !inlist(`_v', 0, 1)
+                if r(N) > 0 {
+                    _apexogerr "The AIE interactor `_v' is a factor variable with values other than 0/1 among the controls.  An AIE needs a continuous variable (list `_v' or c.`_v') or a 0/1 variable; with several categories, create the 0/1 variable of interest."
+                }
+                local _new ""
+                foreach _t of local varlist1 {
+                    local _il : list _t in _lev
+                    if !`_il' local _new `_new' `_t'
+                    else if !`_pln' {
+                        local _new `_new' `_v'
+                        local _pln = 1
+                    }
+                }
+                local varlist1 "`_new'"
+            }
+            if !`_pln' _apexogerr "AIE interactor `_v' must appear in the regressor list (exog or endog) as a main effect."
+        }
+        local count1 : word count `varlist1'
 
         * Resolve type per interactor.  Precedence:
         *   1. explicit prefix from target() (i. -> binary, c. -> cts)
@@ -1095,6 +1269,10 @@ program apexog, eclass
         if "`_aie_X_pfx'" == "c" local aie_X_binary = 0
         if "`_aie_Z_pfx'" == "i" local aie_Z_binary = 1
         if "`_aie_Z_pfx'" == "c" local aie_Z_binary = 0
+        * v0.23.0: i. means 0/1.  The formulas evaluate the variable at 0 and 1,
+        * so a 1/2-coded variable gave a contrast outside its own values.
+        if "`_aie_X_pfx'" == "i" _apexogchk01 `aie_X' `touse' "`target_aie_spec'"
+        if "`_aie_Z_pfx'" == "i" _apexogchk01 `aie_Z' `touse' "`target_aie_spec'"
         if `aie_X_binary' == . {
             qui count if `touse' & !inlist(`aie_X', 0, 1)
             local aie_X_binary = cond(r(N) == 0, 1, 0)
@@ -1134,8 +1312,67 @@ program apexog, eclass
             * the `1.X#1.Z' indicator (since X,Z in {0,1}, X*Z=1 iff both=1).
             tempvar aie_XZ
             qui gen double `aie_XZ' = `aie_X' * `aie_Z' if `touse'
-            local varlist1 `varlist1' `aie_XZ'
-            local count1 = `count1' + 1
+        }
+        * v0.23.0: control terms that contain an interactor (c.x#c.x, c.x#i.g, a
+        * second c.x##c.w).  A copy of the target's own product is removed (the
+        * command adds the product itself; the copy left its coefficient at zero
+        * and its uncertainty out of the SE); every other term contributes to
+        * the derivatives and differences behind the AIE (_apexogterms).
+        _apexogterms, x(`aie_X') z(`aie_Z') xz(`aie_XZ') case(`aie_case')         ///
+            touse(`touse') terms(`varlist1')
+        local varlist1 "`r(terms)'"
+        local _ex_terms "`r(ex_terms)'"
+        local _nex = r(n_ex)
+        forvalues _e = 1/`_nex' {
+            local _exp_`_e' `"`r(p_`_e')'"'
+        }
+        if r(n_dup) > 0 {
+            di as text "  [note] the product of `aie_X' and `aie_Z' among the controls is the AIE target itself; it is used once."
+        }
+        if !`aie_xz_is_endog' local varlist1 `varlist1' `aie_XZ'
+        local count1 : word count `varlist1'
+        * a declared interaction that is NOT the target but contains an interactor
+        local _ex_endog = 0
+        if "`aieendog_tempvar'" != "" & !`aie_xz_is_endog' {
+            local _shared : list aieendog_X | aieendog_Z
+            local _pair "`aie_X' `aie_Z'"
+            local _shared : list _shared & _pair
+            if "`_shared'" != "" {
+                _apexogterms, x(`aie_X') z(`aie_Z') xz(`aie_XZ') case(`aie_case') ///
+                    touse(`touse') terms(c.`aieendog_X'#c.`aieendog_Z')
+                local ++_nex
+                local _exp_`_nex' `"`r(p_1)'"'
+                local _ex_endog = 1
+            }
+        }
+        * evaluate the terms' counterfactual / derivative columns (4 per term) and
+        * record each term's column in the main probit [exog endog cf cfprod _cons]
+        local _exidx ""
+        local _exv1 ""
+        local _exv2 ""
+        local _exv3 ""
+        local _exv4 ""
+        forvalues _e = 1/`_nex' {
+            tokenize `"`_exp_`_e''"', parse("|")
+            local _q = 0
+            forvalues _r = 1(2)7 {
+                local ++_q
+                tempvar _exc
+                qui gen double `_exc' = ``_r'' if `touse'
+                local _exv`_q' `_exv`_q'' `_exc'
+            }
+            if `_e' == `_nex' & `_ex_endog' {
+                local _pp : list posof "`aieendog_tempvar'" in varlist2
+                local _exidx `_exidx' `=`count1' + `_pp''
+            }
+            else {
+                local _tt : word `_e' of `_ex_terms'
+                local _exidx `_exidx' `: list posof "`_tt'" in varlist1'
+            }
+        }
+        local _exvars `_exv1' `_exv2' `_exv3' `_exv4'
+        if `_nex' > 0 {
+            di as text "  [note] AIE: `_nex' other regressor term(s) contain `aie_X' or `aie_Z' and enter the effect."
         }
         local aie_active = 1
 
@@ -1155,6 +1392,36 @@ program apexog, eclass
         local aie_X_binary = 0
         local aie_Z_binary = 0
         local aie_case = 0
+        local _exidx ""
+        local _exvars ""
+    }
+    * v0.23.0: a product with an endogenous regressor is itself endogenous.  As a
+    * plain control it would enter that regressor's own first stage.
+    local _ctl : list varlist1 - aie_XZ
+    foreach _t of local _ctl {
+        _apexogbase `_t'
+        local _tb `r(vars)'
+        local _ovl : list _tb & tlist
+        if "`_ovl'" != "" {
+            _apexogerr "The control `_t' contains the endogenous regressor `_ovl', so it is endogenous too.  For the interaction effect of two variables list only their main effects and use target(); to add the product to the model declare it with its own instruments, e.g. (d c.d#c.x = z c.z#c.x)."
+        }
+    }
+    * v0.23.0: a square of a continuous endogenous regressor or AIE interactor
+    * that was generated by hand (age2 = age^2) is one column among others to the
+    * command, so the effect would ignore it.  Squares are recognised; other
+    * hand-made functions cannot be (see the help file).
+    if "`_ctl'" != "" {
+        local _chk "`tlist'"
+        if `aie_active' local _chk "`aie_X' `aie_Z'"
+        foreach _v of local _chk {
+            local _others : list _ctl - _v
+            local _sq ""
+            if "`_others'" != "" mata: _apexogsquare("`_v'", "`_others'", "`touse'")
+            if "`_sq'" == "" continue
+            local _ven : list _v in tlist
+            if `_ven' _apexogerr "The control `_sq' is a quadratic function of the endogenous regressor `_v', so it is endogenous too.  Declare the square with its own instruments: (`_v' c.`_v'#c.`_v' = z c.z#c.z)."
+            _apexogerr "The control `_sq' is a quadratic function of the AIE interactor `_v', which a generated variable hides from the effect.  Write it as c.`_v'#c.`_v'."
+        }
     }
 
     if "`engine'" == "biprobit" & `aie_active' {
@@ -1195,7 +1462,7 @@ program apexog, eclass
     *==========================================================================
     local _all_labs ""
     local j = 0
-    foreach endogvar of local varlist2 {
+    foreach endogvar of local tlist {
         local ++j
         local _lab_`j' = substr("`endogvar'", 1, 27)
         local _dup : list posof "`_lab_`j''" in _all_labs
@@ -1205,6 +1472,18 @@ program apexog, eclass
     if `aie_active' {
         local _labX = substr("`aie_X'", 1, 13)
         local _labZ = substr("`aie_Z'", 1, 13)
+    }
+    * v0.23.0: names for the display, e(endog) and e(exog) (generated products
+    * used to appear there under their temporary names)
+    local _endog_disp ""
+    foreach endogvar of local varlist2 {
+        if "`endogvar'" == "`aieendog_tempvar'" local _endog_disp `_endog_disp' `aieendog_spec'
+        else                                    local _endog_disp `_endog_disp' `endogvar'
+    }
+    local _exog_disp ""
+    foreach _t of local varlist1 {
+        if "`_t'" == "`aie_XZ'" local _exog_disp `_exog_disp' c.`aie_X'#c.`aie_Z'
+        else                    local _exog_disp `_exog_disp' `_t'
     }
 
     *==========================================================================
@@ -1221,17 +1500,23 @@ program apexog, eclass
     if "`vcetype'" == "robust" local vce_opt = "vce(robust)"
     else                        local vce_opt = "vce(cluster `clustvar')"
 
-    * Per-endog first-stage exog list.  Identical to varlist1 EXCEPT for
-    * endogs that are AIE interactors -- those exclude the aie_XZ tempvar
-    * (since X*d on the RHS of a regression of d would be circular).
+    * Per-endog first-stage exog list.  Identical to varlist1, except that an
+    * AIE product with an endogenous interactor is excluded: it is endogenous,
+    * so it belongs in NO first stage.  (Through v0.22.1 it was excluded only
+    * from the interactors' own; with a second endogenous regressor it stayed in
+    * that one's first stage and biased the AIE.)
+    local _xz_endogenous = 0
+    if `aie_active' & !`aie_xz_is_endog' {
+        local _pair "`aie_X' `aie_Z'"
+        local _pair : list _pair & varlist2
+        if "`_pair'" != "" local _xz_endogenous = 1
+    }
     local j = 0
     foreach dj of local varlist2 {
         local ++j
         local exog_for_endog_`j' "`varlist1'"
-        if `aie_active' {
-            if "`dj'" == "`aie_X'" | "`dj'" == "`aie_Z'" {
-                local exog_for_endog_`j' : list exog_for_endog_`j' - aie_XZ
-            }
+        if `_xz_endogenous' {
+            local exog_for_endog_`j' : list exog_for_endog_`j' - aie_XZ
         }
     }
 
@@ -1303,7 +1588,17 @@ program apexog, eclass
             }
         }
         else if "`fst'" == "probit" {
-            qui probit `dj' `iv_for_endog_`j'' `exog_for_endog_`j'' if `touse', `vce_opt'
+            * v0.23.0: finished by _apexogpnewton if it stalls (see _apexogfit)
+            capture probit `dj' `iv_for_endog_`j'' `exog_for_endog_`j'' if `touse', `vce_opt' iterate(25)
+            local _rc = _rc
+            if `_rc' == 1 error 1
+            if `_rc' == 0 & e(converged) == 0 local _rc = 430
+            if `_rc' == 430 {
+                capture _apexogpnewton, y(`dj') touse(`touse') vce(`vce_opt')       ///
+                    x(`iv_for_endog_`j'' `exog_for_endog_`j'')
+                if _rc _apexogerr "The first-stage probit of `dj' did not converge."
+            }
+            else if `_rc' probit `dj' `iv_for_endog_`j'' `exog_for_endog_`j'' if `touse', `vce_opt'
             qui predict double `Wpi_`j'' if `touse', xb
             qui gen double `chat0_`j'' = (`dj' - normal(`Wpi_`j'')) * normalden(`Wpi_`j'') ///
                                          / (normal(`Wpi_`j'') * normal(-`Wpi_`j''))     ///
@@ -1410,12 +1705,12 @@ program apexog, eclass
 
     *==========================================================================
     * (4c) Build the EXOG-mask matrix: J x count1 with 1 if exog k is in endog
-    *      j's first-stage regression, 0 otherwise.  Default: all 1s.  When
-    *      aie() is active and endog j is an interactor, the aie_XZ column is
-    *      masked out (it would be circular).  Passed to Mata for W_k.
+    *      j's first-stage regression, 0 otherwise.  Default: all 1s.  An AIE
+    *      product with an endogenous interactor is masked out of every first
+    *      stage (v0.23.0).  Passed to Mata for W_k.
     *==========================================================================
-    matrix _apexogEXOGMASK = J(`count2', `count1', 1)
-    if `aie_active' {
+    if `count1' > 0 matrix _apexogEXOGMASK = J(`count2', `count1', 1)
+    if `_xz_endogenous' {
         * Find the column position of aie_XZ within varlist1
         local _xz_pos = 0
         local _pos    = 0
@@ -1430,9 +1725,7 @@ program apexog, eclass
             local j = 0
             foreach dj of local varlist2 {
                 local ++j
-                if "`dj'" == "`aie_X'" | "`dj'" == "`aie_Z'" {
-                    matrix _apexogEXOGMASK[`j', `_xz_pos'] = 0
-                }
+                matrix _apexogEXOGMASK[`j', `_xz_pos'] = 0
             }
         }
     }
@@ -1459,13 +1752,20 @@ program apexog, eclass
     * v0.19: the biprobit engine warm-starts every later fit from the baseline
     * e(b); make sure no stale matrix from an interrupted run is picked up.
     capture matrix drop _apexogBP_B0
+    * v0.23.0: ask the baseline fit to check that the AIE is identified (the
+    * design does not depend on gamma, so once is enough); -1 = please check
+    scalar _apexogNOTID = cond(`aie_active', -1, 0)
     _apexogfit, touse(`touse')                                                ///
         yvar(`yvar') endoglist(`varlist2') chat0list(`chat0_list')          ///
         offvar(`offvar') aweightlist(`A_list')                              ///
         exoglist(`varlist1') ivlist(`varlist_iv')                           ///
         clustvar(`clustvar') vcetype(`vcetype')                             ///
-        aiex(`aie_X') aiez(`aie_Z') aiexz(`aie_XZ') aiecase(`aie_case') cfprodlist(`cfprod_list') engine(`engine') trexog(`exog_for_endog_1')                         ///
+        aiex(`aie_X') aiez(`aie_Z') aiexz(`aie_XZ') aiecase(`aie_case') cfprodlist(`cfprod_list') engine(`engine') trexog(`exog_for_endog_1') exidx(`_exidx') exvars(`_exvars') prodendog(`aieendog_tempvar') prodab(`aieendog_X' `aieendog_Z')                         ///
         level(`level') `debug'
+    if scalar(_apexogNOTID) == 1 {
+        _apexogerr "The AIE of `aie_X' and `aie_Z' is not identified: the data do not separate the effect of an interactor or of their product from the other regressors.  Typical causes: a moderator that is constant within groups for which the controls hold a full set of dummies, or a category in which the moderator does not vary while the controls let its effect differ by category.  Drop those terms or choose another interactor."
+    }
+    scalar _apexogNOTID = 0
     * First-endog scalars (back-compat)
     local baseline_ape = r(ape)
     local baseline_se  = r(se)
@@ -1580,11 +1880,7 @@ program apexog, eclass
         *   APE mode: one APE per endog (n_targets = count2)
         *   AIE mode: a single AIE bound       (n_targets = 1)
         if `aie_active' local n_targets = 1
-        else            local n_targets = `count2'
-
-        * Target names for labeling output, ereturn, etc.
-        if `aie_active' local target_labels "aie"
-        else            local target_labels "`varlist2'"
+        else            local n_targets = `count_t'
 
         * Grid matrix: K gamma columns then 3 columns per target (ape/lo/hi or aie/lo/hi).
         matrix _apexogGRID = J(`total_pts', `count_iv' + 3*`n_targets', .)
@@ -1637,7 +1933,7 @@ program apexog, eclass
                 offvar(`offvar') aweightlist(`A_list')                          ///
                 exoglist(`varlist1') ivlist(`varlist_iv')                       ///
                 clustvar(`clustvar') vcetype(`vcetype')                         ///
-                aiex(`aie_X') aiez(`aie_Z') aiexz(`aie_XZ') aiecase(`aie_case') cfprodlist(`cfprod_list') engine(`engine') trexog(`exog_for_endog_1')                     ///
+                aiex(`aie_X') aiez(`aie_Z') aiexz(`aie_XZ') aiecase(`aie_case') cfprodlist(`cfprod_list') engine(`engine') trexog(`exog_for_endog_1') exidx(`_exidx') exvars(`_exvars') prodendog(`aieendog_tempvar') prodab(`aieendog_X' `aieendog_Z')                     ///
                 gammas(`_gams') ivbin(`ivbin')                                  ///
                 level(`level') `debug'
             matrix _apexogITER_APE = r(ape_vec)
@@ -1667,6 +1963,9 @@ program apexog, eclass
             local lo_union = `lo_union_1'
             local hi_union = `hi_union_1'
         }
+        * v0.23.0: grid points without a confidence interval are not part of the
+        * union, so the bounds then cover less than the box the user asked for.
+        mata: st_local("_n_missing", strofreal(sum(rowmissing(st_matrix("_apexogGRID")) :> 0)))
 
         *--- Display ---------------------------------------------------------
         if "`header'" == "" {
@@ -1691,7 +1990,7 @@ program apexog, eclass
                 }
             }
             else {
-                di as text "Endogenous: `varlist2'"
+                di as text "Endogenous: `_endog_disp'"
                 if "`target'" != "" {
                     di as text "Target:    APE of {`target_list'} (selected via target() option)"
                 }
@@ -1711,7 +2010,7 @@ program apexog, eclass
             }
             else {
                 local j = 0
-                foreach endogvar of local varlist2 {
+                foreach endogvar of local tlist {
                     local ++j
                     if !`target_endog_`j'' continue
                     local b_ape_j = _apexogBASE_APE[`j', 1]
@@ -1778,13 +2077,18 @@ program apexog, eclass
             }
             else {
                 local j = 0
-                foreach endogvar of local varlist2 {
+                foreach endogvar of local tlist {
                     local ++j
                     if !`target_endog_`j'' continue
                     di as text "    APE(`endogvar') bounds       = [" %9.6f `lo_union_`j'' ", " %9.6f `hi_union_`j'' "]"
                 }
             }
             di as text "{hline 78}"
+        }
+        if `_n_missing' > 0 {
+            * (as error: also shown under quietly, since the bounds are affected)
+            di as error "Warning: `_n_missing' of `total_pts' grid points could not be fitted.  The bounds are the union over the"
+            di as error "         other points only and may be too narrow for the box; see e(grid) and e(n_failed)."
         }
 
         *--- Optional graph: APE/AIE vs gamma over the UCI grid ----------------
@@ -1814,9 +2118,9 @@ program apexog, eclass
                 local _ytitle  "AIE (probability scale)"
             }
             else {
-                local _ape_lab "ape_`_lab_1'"
-                local _lo_lab  "lo_`_lab_1'"
-                local _hi_lab  "hi_`_lab_1'"
+                local _ape_lab "ape_`_lab_`_t1''"
+                local _lo_lab  "lo_`_lab_`_t1''"
+                local _hi_lab  "hi_`_lab_`_t1''"
                 local _title   "UCI APE bounds vs assumed gamma_`zname'"
                 local _ytitle  "APE (probability scale)"
             }
@@ -1854,7 +2158,7 @@ program apexog, eclass
             if `aie_active' local _tgtnames "aie"
             else {
                 local j = 0
-                foreach endogvar of local varlist2 {
+                foreach endogvar of local tlist {
                     local ++j
                     if strpos("`endogvar'", "__") == 1 local _tgtnames "`_tgtnames' endog`j'"
                     else                               local _tgtnames "`_tgtnames' `endogvar'"
@@ -1873,6 +2177,7 @@ program apexog, eclass
         ereturn scalar mphi          = scalar(_apexogMPHI0)
         ereturn scalar stilde        = scalar(_apexogSTILDE0)
         ereturn scalar gs_max        = scalar(_apexogGSMAX)
+        ereturn scalar n_failed      = `_n_missing'
         if "`engine'" == "biprobit" ereturn scalar rho = scalar(_apexogBPRHO0)
         ereturn local  gunits        "`gunits'"
         ereturn scalar baseline_ape  = `baseline_ape'
@@ -1894,7 +2199,7 @@ program apexog, eclass
             }
             * Per-endog scalars -- only for targets (Phase 1: skip non-targets)
             local j = 0
-            foreach endogvar of local varlist2 {
+            foreach endogvar of local tlist {
                 local ++j
                 if !`target_endog_`j'' continue
                 ereturn scalar lb_`_lab_`j'' = `lo_union_`j''
@@ -1923,8 +2228,8 @@ program apexog, eclass
         ereturn local firststage     "`firststage'"
         ereturn local vce            "`_vce_name'"
         ereturn local depvar         "`yvar'"
-        ereturn local endog          "`varlist2'"
-        ereturn local exog           "`varlist1'"
+        ereturn local endog          "`_endog_disp'"
+        ereturn local exog           "`_exog_disp'"
         ereturn local instruments    "`ivlabels'"
         if "`vcetype'" == "cluster" {
             ereturn scalar N_clust = scalar(_apexogNCLUST)
@@ -1941,7 +2246,7 @@ program apexog, eclass
 
         * AIE mode: single target.  APE mode: per-endog.
         if `aie_active' local n_targets = 1
-        else            local n_targets = `count2'
+        else            local n_targets = `count_t'
 
         matrix _apexogAPESIM = J(`iterations', `n_targets', .)
         matrix _apexogSESIM  = J(`iterations', `n_targets', .)
@@ -1950,7 +2255,7 @@ program apexog, eclass
             local sim_colnames "aie_`_labX'_`_labZ'"
         }
         else {
-            forvalues j = 1/`count2' {
+            forvalues j = 1/`count_t' {
                 local sim_colnames "`sim_colnames' ape_`_lab_`j''"
             }
         }
@@ -1970,11 +2275,20 @@ program apexog, eclass
 
         * Build the donor matrix for distribution(special) now that touse exists.
         if "`special_pending'" == "1" {
-            tempname _apexogDONOR
-            qui mkmat `special_donor_vars' if `touse', matrix(`_apexogDONOR') nomissing
-            local _apexog_nrows = rowsof(`_apexogDONOR')
+            * v0.23.0: draw from the variables themselves through an index of the
+            * usable observations (a donor MATRIX is limited to c(max_matsize)
+            * rows); same draws under a seed as before.
+            tempvar _dok _dix
+            qui gen byte `_dok' = `touse'
+            markout `_dok' `special_donor_vars'
+            qui count if `_dok'
+            local _apexog_nrows = r(N)
+            if `_apexog_nrows' == 0 _apexogerr "distribution(special): the donor variable(s) have no nonmissing values in the estimation sample."
+            qui gen double `_dix' = .
+            mata: st_store((1, `_apexog_nrows'), "`_dix'", selectindex(st_data(., "`_dok'") :!= 0))
             forvalues k = 1/`count_iv' {
-                local gammaCall`k' = "`_apexogDONOR'[ceil(runiform()*`_apexog_nrows'), `k']"
+                local _dv : word `k' of `special_donor_vars'
+                local gammaCall`k' = "`_dv'[`_dix'[ceil(runiform()*`_apexog_nrows')]]"
                 if "`gunits'" == "pr" {
                     local _ginv : di %21.15g 1/scalar(_apexogMPHI0)
                     local gammaCall`k' = "(`gammaCall`k'')*(`_ginv')"
@@ -2007,7 +2321,7 @@ program apexog, eclass
                 offvar(`offvar') aweightlist(`A_list')                          ///
                 exoglist(`varlist1') ivlist(`varlist_iv')                       ///
                 clustvar(`clustvar') vcetype(`vcetype')                         ///
-                aiex(`aie_X') aiez(`aie_Z') aiexz(`aie_XZ') aiecase(`aie_case') cfprodlist(`cfprod_list') engine(`engine') trexog(`exog_for_endog_1')                     ///
+                aiex(`aie_X') aiez(`aie_Z') aiexz(`aie_XZ') aiecase(`aie_case') cfprodlist(`cfprod_list') engine(`engine') trexog(`exog_for_endog_1') exidx(`_exidx') exvars(`_exvars') prodendog(`aieendog_tempvar') prodab(`aieendog_X' `aieendog_Z')                     ///
                 gammas(`_gams') ivbin(`ivbin')                                  ///
                 level(`level') `debug'
 
@@ -2059,7 +2373,7 @@ program apexog, eclass
                 }
             }
             else {
-                di as text "Endogenous: `varlist2'"
+                di as text "Endogenous: `_endog_disp'"
                 if "`target'" != "" {
                     di as text "Target:    APE of {`target_list'} (selected via target() option)"
                 }
@@ -2076,7 +2390,7 @@ program apexog, eclass
             }
             else {
                 local j = 0
-                foreach endogvar of local varlist2 {
+                foreach endogvar of local tlist {
                     local ++j
                     if !`target_endog_`j'' continue
                     local b_ape_j = _apexogBASE_APE[`j', 1]
@@ -2159,7 +2473,7 @@ program apexog, eclass
             else {
                 di as text "LTZ `lvl'% intervals (sampling noise convolved with the prior):"
                 local j = 0
-                foreach endogvar of local varlist2 {
+                foreach endogvar of local tlist {
                     local ++j
                     if !`target_endog_`j'' continue
                     scalar _apexogLO = _apexogLO_PCT[`j', 1]
@@ -2169,7 +2483,7 @@ program apexog, eclass
                 di as text " "
                 di as text "Prior-only spread of the point APEs (sensitivity band, no sampling noise):"
                 local j = 0
-                foreach endogvar of local varlist2 {
+                foreach endogvar of local tlist {
                     local ++j
                     if !`target_endog_`j'' continue
                     scalar _apexogLO = _apexogLO_PRIOR[`j', 1]
@@ -2186,34 +2500,25 @@ program apexog, eclass
         *    figure.  Runs AFTER the main results, so the headline above is
         *    unchanged; uses dedicated _apexogSW* matrices so nothing the
         *    main path stored is clobbered.  Tracks the FIRST target (the
-        *    AIE, or the first endog's APE).
+        *    AIE, or the first APE selected in target()).
         local n_sweep : word count `graphomega'
         if `n_sweep' > 0 {
-            if "`ltz_mode'" != "gaussian" {
-                _apexogerr "graphomega() requires the Gaussian mu()/omega() prior (not distribution())."
-            }
-            local n_smu : word count `graphmu'
+            * (the options were checked before the first fit)
             if `n_smu' == 0 {
                 forvalues s = 1/`n_sweep' {
                     local graphmu "`graphmu' 0"
                 }
             }
-            else if `n_smu' != `n_sweep' {
-                _apexogerr "graphmu() must have as many values as graphomega()."
-            }
-            local n_sd : word count `graphdelta'
-            if `n_sd' > 0 & `n_sd' != `n_sweep' {
-                _apexogerr "graphdelta() must have as many values as graphomega()."
-            }
+            local _swt "the AIE"
+            if !`aie_active' local _swt "APE of `: word `_t1' of `tlist''"
             matrix _apexogSWEEP = J(`n_sweep', 6, .)
             matrix colnames _apexogSWEEP = delta mu lb ub lb_prior ub_prior
-            di as text _newline "Delta sweep: `n_sweep' prior width(s) x `iterations' draws each (first target)."
+            di as text _newline "Delta sweep: `n_sweep' prior width(s) x `iterations' draws each (target: `_swt')."
             forvalues s = 1/`n_sweep' {
                 local om_s : word `s' of `graphomega'
                 local mu_s : word `s' of `graphmu'
                 if `n_sd' > 0 local de_s : word `s' of `graphdelta'
                 else          local de_s = `om_s'
-                if `om_s' <= 0 _apexogerr "graphomega() values must be > 0."
                 * same unit conversion as the main prior
                 local om_use = `om_s'
                 local mu_use = `mu_s'
@@ -2241,12 +2546,12 @@ program apexog, eclass
                         offvar(`offvar') aweightlist(`A_list')                          ///
                         exoglist(`varlist1') ivlist(`varlist_iv')                       ///
                         clustvar(`clustvar') vcetype(`vcetype')                         ///
-                        aiex(`aie_X') aiez(`aie_Z') aiexz(`aie_XZ') aiecase(`aie_case') cfprodlist(`cfprod_list') engine(`engine') trexog(`exog_for_endog_1') ///
+                        aiex(`aie_X') aiez(`aie_Z') aiexz(`aie_XZ') aiecase(`aie_case') cfprodlist(`cfprod_list') engine(`engine') trexog(`exog_for_endog_1') exidx(`_exidx') exvars(`_exvars') prodendog(`aieendog_tempvar') prodab(`aieendog_X' `aieendog_Z') ///
                         level(`level')
                     matrix _apexogITER_APE = r(ape_vec)
                     matrix _apexogITER_SE  = r(se_vec)
-                    matrix _apexogSWAPE[`iter', 1] = _apexogITER_APE[1, 1]
-                    matrix _apexogSWSE[`iter', 1]  = _apexogITER_SE[1, 1]
+                    matrix _apexogSWAPE[`iter', 1] = _apexogITER_APE[`_t1', 1]
+                    matrix _apexogSWSE[`iter', 1]  = _apexogITER_SE[`_t1', 1]
                 }
                 mata: _apexogsweep_pct(`level')
                 matrix _apexogSWEEP[`s', 1] = `de_s'
@@ -2263,7 +2568,8 @@ program apexog, eclass
         *--- Optional graph.  With graphomega(): the CHR "bounds vs delta"
         *    sweep plot.  Otherwise: histogram of the CONVOLVED LTZ draws
         *    (APE_i + SE_i*eps_i -- the draws behind the headline CI).
-        *    For multi-endog APE, both track the FIRST endog only.
+        *    With several APE targets, both track the first one selected.
+        local _base_t1 = _apexogBASE_APE[`_t1', 1]
         if "`graph'" != "" & `n_sweep' > 0 {
             preserve
             clear
@@ -2274,7 +2580,7 @@ program apexog, eclass
             if `"`graphoptions'"' == "" {
                 local graphoptions ///
                     title("LTZ bounds vs prior width")                          ///
-                    subtitle("`iterations' draws per width; first target")      ///
+                    subtitle("`iterations' draws per width; `_swt'")      ///
                     xtitle("delta = prior variance`_xunits'")                   ///
                     ytitle("APE / AIE (probability scale)")                     ///
                     legend(order(1 "LTZ CI" 3 "prior-only band"))               ///
@@ -2286,7 +2592,7 @@ program apexog, eclass
                    (line ub delta, lcolor(blue))                        ///
                    (line lb_prior delta, lpattern(dash) lcolor(gray))   ///
                    (line ub_prior delta, lpattern(dash) lcolor(gray)),  ///
-                   yline(`baseline_ape', lpattern(dot) lcolor(black))   ///
+                   yline(`_base_t1', lpattern(dot) lcolor(black))       ///
                    `graphoptions'
             restore
         }
@@ -2301,10 +2607,10 @@ program apexog, eclass
                 local _xt      "AIE (probability scale)"
             }
             else {
-                local zfirst : word 1 of `varlist2'
-                local _histvar "ape_`_lab_1'"
+                local zfirst : word `_t1' of `tlist'
+                local _histvar "ape_`_lab_`_t1''"
                 local _title   "LTZ APE distribution across `iterations' draws"
-                local _subt    "First endog: `zfirst'"
+                local _subt    "APE of `zfirst'"
                 local _xt      "APE (probability scale)"
             }
             if `"`graphoptions'"' == "" {
@@ -2316,11 +2622,13 @@ program apexog, eclass
                     note("Draws convolve sampling noise with the prior." ///
                          "Dashed lines: `=`level'*100'% percentile bounds; solid: baseline (gamma=0)")
             }
+            local _lo_t1 = _apexogLO_PCT[`_t1', 1]
+            local _hi_t1 = _apexogHI_PCT[`_t1', 1]
             twoway (histogram `_histvar', frequency)                   ///
                    ,                                                   ///
-                   xline(`lo_pct',       lpattern(dash) lcolor(red))   ///
-                   xline(`hi_pct',       lpattern(dash) lcolor(red))   ///
-                   xline(`baseline_ape', lpattern(solid) lcolor(blue)) ///
+                   xline(`_lo_t1',   lpattern(dash) lcolor(red))       ///
+                   xline(`_hi_t1',   lpattern(dash) lcolor(red))       ///
+                   xline(`_base_t1', lpattern(solid) lcolor(blue))     ///
                    `graphoptions'
             restore
         }
@@ -2337,7 +2645,7 @@ program apexog, eclass
             if `aie_active' local _tgtnames "aie"
             else {
                 local j = 0
-                foreach endogvar of local varlist2 {
+                foreach endogvar of local tlist {
                     local ++j
                     if strpos("`endogvar'", "__") == 1 local _tgtnames "`_tgtnames' endog`j'"
                     else                               local _tgtnames "`_tgtnames' `endogvar'"
@@ -2359,6 +2667,7 @@ program apexog, eclass
         ereturn scalar mphi          = scalar(_apexogMPHI0)
         ereturn scalar stilde        = scalar(_apexogSTILDE0)
         ereturn scalar gs_max        = scalar(_apexogGSMAX)
+        ereturn scalar n_failed      = `_n_missing'
         if "`engine'" == "biprobit" ereturn scalar rho = scalar(_apexogBPRHO0)
         ereturn local  gunits        "`gunits'"
         if `n_sweep' > 0 {
@@ -2380,7 +2689,7 @@ program apexog, eclass
             }
             * Per-endog scalars -- only for targets (Phase 1: skip non-targets)
             local j = 0
-            foreach endogvar of local varlist2 {
+            foreach endogvar of local tlist {
                 local ++j
                 if !`target_endog_`j'' continue
                 scalar _apexogLO_temp = _apexogLO_PCT[`j', 1]
@@ -2403,6 +2712,7 @@ program apexog, eclass
         if `aie_active' {
             ereturn local target      "aie"
             ereturn local aie_vars    "`aie_X' `aie_Z'"
+            if "`target_aie_spec'" != "" ereturn local aie_spec "`target_aie_spec'"
         }
         else {
             ereturn local target      "ape"
@@ -2415,8 +2725,8 @@ program apexog, eclass
         ereturn local firststage     "`firststage'"
         ereturn local vce            "`_vce_name'"
         ereturn local depvar         "`yvar'"
-        ereturn local endog          "`varlist2'"
-        ereturn local exog           "`varlist1'"
+        ereturn local endog          "`_endog_disp'"
+        ereturn local exog           "`_exog_disp'"
         ereturn local instruments    "`ivlabels'"
         if "`vcetype'" == "cluster" {
             ereturn scalar N_clust = scalar(_apexogNCLUST)
@@ -2428,7 +2738,7 @@ program apexog, eclass
     * (9) Housekeeping: drop the internal _apexog* matrices and scalars left in
     *     the session (all results live in e()); user objects are untouched.
     *==========================================================================
-    _apexogclean
+    * (done by the shell program apexog, on every exit)
 end
 
 *==============================================================================
@@ -2445,14 +2755,20 @@ program _apexogfit, rclass
     syntax,                                                                 ///
         touse(string)                                                       ///
         yvar(string) endoglist(string) offvar(string)                       ///
-        exoglist(string) ivlist(string)                                     ///
+        ivlist(string)                                                      ///
         vcetype(string)                                                     ///
         level(real)                                                         ///
-        [chat0list(string) aweightlist(string)                              ///
+        [exoglist(string) chat0list(string) aweightlist(string)             ///
          clustvar(string) aiex(string) aiez(string) aiexz(string)           ///
          aiecase(integer 0) cfprodlist(string) engine(string)               ///
-         trexog(string)                                                     ///
+         trexog(string) exidx(string) exvars(string)                        ///
+         prodendog(string) prodab(string)                                   ///
          gammas(string) ivbin(string) debug]
+
+    * v0.23.0: number of targets = endogenous regressors without the product of a
+    * declared interaction (its coefficient belongs to the APE of its variables)
+    local _nt : list endoglist - prodendog
+    local _nt : word count `_nt'
 
     if "`debug'" != "" {
         qui sum `offvar' if `touse'
@@ -2473,7 +2789,6 @@ program _apexogfit, rclass
     * are warm-started from the baseline e(b) (_apexogBP_B0: created by the
     * first successful fit of the run, dropped by _apexogclean at exit).
     if "`engine'" == "biprobit" {
-        local _n_endog : word count `endoglist'
         * v0.22.0: the treatment equation's exogenous regressors.  The caller
         * passes exog_for_endog_1, which equals exoglist except that an AIE
         * product of the treatment and a moderator is dropped (it belongs to
@@ -2494,45 +2809,45 @@ program _apexogfit, rclass
             }
         }
         local _rc = _rc
+        if `_rc' == 1 error 1                 // Break
+        if `_rc' == 0 & e(converged) == 0 local _rc = 430
+        * v0.23.0: a failed fit is tried again, first from biprobit's own starting
+        * values (if it had started from the baseline), then with difficult
+        if `_rc' != 0 & "`_from'" != "" {
+            capture quietly biprobit (`yvar' = `exoglist' `endoglist', offset(`offvar'))  ///
+                (`endoglist' = `ivlist' `_trx') if `touse', `_vce' iterate(100)
+            local _rc = _rc
+            if `_rc' == 1 error 1
+            if `_rc' == 0 & e(converged) == 0 local _rc = 430
+        }
+        if `_rc' != 0 {
+            capture quietly biprobit (`yvar' = `exoglist' `endoglist', offset(`offvar'))  ///
+                (`endoglist' = `ivlist' `_trx') if `touse', `_vce' difficult iterate(100)
+            local _rc = _rc
+            if `_rc' == 1 error 1
+            if `_rc' == 0 & e(converged) == 0 local _rc = 430
+        }
         local _bad ""
         if `_rc' != 0 local _bad "biprobit failed (rc=`_rc')"
         else {
             qui count if `touse'
-            if e(converged) == 0 local _bad "biprobit did not converge"
-            else if e(N) < r(N)  local _bad "biprobit used `e(N)' of `r(N)' obs"
+            if e(N) < r(N)  local _bad "biprobit used `e(N)' of `r(N)' obs"
             else if [#1]_b[`endoglist'] == 0 & [#1]_se[`endoglist'] == 0 {
                 local _bad "`endoglist' omitted from the outcome equation (collinear)"
             }
-            else if "`aiex'" != "" {
-                * v0.22.0: an omitted interactor or product would silently
-                * give an AIE computed with a zero coefficient
-                foreach _v in `aiex' `aiez' `aiexz' {
-                    if [#1]_b[`_v'] == 0 & [#1]_se[`_v'] == 0 {
-                        local _bad "AIE term omitted from the outcome equation (collinear)"
-                    }
-                }
+            else if 1 - abs(e(rho)) < 1e-6 {
+                * v0.23.0: no interior maximum; the standard error is not valid
+                local _bad = "biprobit put the error correlation at its bound (rho = " + strofreal(round(e(rho))) + ")"
             }
+            * (v0.23.0: an AIE that is not identified is detected in Mata, whatever
+            * the order of the controls)
         }
         if "`_bad'" != "" {
             qui sum `offvar' if `touse'
             di as text "  [warn] `_bad' for offvar mean=" %9.6f r(mean) "; returning missing for this fit."
-        matrix _apexogAPE_vec = J(`_n_endog', 1, .)
-        matrix _apexogSE_vec  = J(`_n_endog', 1, .)
-        matrix _apexogLO_vec  = J(`_n_endog', 1, .)
-        matrix _apexogHI_vec  = J(`_n_endog', 1, .)
-        return matrix ape_vec = _apexogAPE_vec
-        return matrix se_vec  = _apexogSE_vec
-        return matrix lo_vec  = _apexogLO_vec
-        return matrix hi_vec  = _apexogHI_vec
-        return scalar ape     = .
-        return scalar se      = .
-        return scalar lo      = .
-        return scalar hi      = .
-        return scalar mphi    = .
-        return scalar stilde  = .
-        matrix _apexogVTGT    = J(`_n_endog', `_n_endog', .)
-        return matrix vtgt    = _apexogVTGT
-        exit
+            _apexogna `_nt'
+            return add
+            exit
         }
         matrix _apexogPR_B = e(b)
         matrix _apexogPR_V = e(V)
@@ -2543,6 +2858,7 @@ program _apexogfit, rclass
             capture noisily ///
             mata: _apexogfit_bp_aie("`endoglist'", "`offvar'", "`exoglist'",      ///
                                     "`aiex'", "`aiez'", "`aiexz'", `aiecase',      ///
+                                    "`exidx'", "`exvars'",                          ///
                                     "_apexogAPE_vec", "_apexogSE_vec",              ///
                                     "_apexogLO_vec",  "_apexogHI_vec", `level')
         }
@@ -2552,25 +2868,13 @@ program _apexogfit, rclass
                                     "_apexogAPE_vec", "_apexogSE_vec",              ///
                                     "_apexogLO_vec",  "_apexogHI_vec", `level')
         }
-        if _rc != 0 {
+        local _rc = _rc
+        if `_rc' == 1 error 1                 // Break
+        if `_rc' != 0 {
             di as error "[_apexogfit] Mata biprobit APE failed (rc=`_rc')."
-        matrix _apexogAPE_vec = J(`_n_endog', 1, .)
-        matrix _apexogSE_vec  = J(`_n_endog', 1, .)
-        matrix _apexogLO_vec  = J(`_n_endog', 1, .)
-        matrix _apexogHI_vec  = J(`_n_endog', 1, .)
-        return matrix ape_vec = _apexogAPE_vec
-        return matrix se_vec  = _apexogSE_vec
-        return matrix lo_vec  = _apexogLO_vec
-        return matrix hi_vec  = _apexogHI_vec
-        return scalar ape     = .
-        return scalar se      = .
-        return scalar lo      = .
-        return scalar hi      = .
-        return scalar mphi    = .
-        return scalar stilde  = .
-        matrix _apexogVTGT    = J(`_n_endog', `_n_endog', .)
-        return matrix vtgt    = _apexogVTGT
-        exit
+            _apexogna `_nt'
+            return add
+            exit
         }
         * v0.20: exact Pr-scale value of each instrument's violation at this
         * refit (before any `return': _apexoggpr is r-class).
@@ -2598,38 +2902,34 @@ program _apexogfit, rclass
     capture {
         if "`debug'" != "" {
             probit `yvar' `exoglist' `endoglist' `chat0list' `cfprodlist' if `touse', ///
-                offset(`offvar') `_vce'
+                offset(`offvar') `_vce' iterate(25)
         }
         else {
             quietly probit `yvar' `exoglist' `endoglist' `chat0list' `cfprodlist' if `touse', ///
-                offset(`offvar') `_vce'
+                offset(`offvar') `_vce' iterate(25)
         }
     }
     local _rc = _rc
-
-    * Number of endogs (for empty-fallback matrices on failure)
-    local _n_endog : word count `endoglist'
+    if `_rc' == 1 error 1                     // Break: stop, do not count as a failed fit
+    * v0.23.0: with one very surprising observation (fitted index beyond about
+    * -6 on the side of the outcome) probit stops with r(430): it floors that
+    * observation's probability in the log likelihood but not in the gradient,
+    * so its steps look like failures.  _apexogpnewton finishes the job.  (An
+    * ordinary fit needs fewer than 10 iterations; 25 limits the wasted ones.)
+    if `_rc' == 0 & e(converged) == 0 local _rc = 430
+    if `_rc' == 430 {
+        capture quietly _apexogpnewton, y(`yvar') touse(`touse') offset(`offvar') ///
+            x(`exoglist' `endoglist' `chat0list' `cfprodlist') vce(`_vce')
+        local _rc = _rc
+        if `_rc' == 1 error 1
+    }
 
     if `_rc' != 0 {
         qui sum `offvar' if `touse'
         di as text "  [warn] probit failed (rc=`_rc') for offvar mean=" %9.6f r(mean) "; returning ."
-        matrix _apexogAPE_vec = J(`_n_endog', 1, .)
-        matrix _apexogSE_vec  = J(`_n_endog', 1, .)
-        matrix _apexogLO_vec  = J(`_n_endog', 1, .)
-        matrix _apexogHI_vec  = J(`_n_endog', 1, .)
-        return matrix ape_vec = _apexogAPE_vec
-        return matrix se_vec  = _apexogSE_vec
-        return matrix lo_vec  = _apexogLO_vec
-        return matrix hi_vec  = _apexogHI_vec
-        return scalar ape     = .
-        return scalar se      = .
-        return scalar lo      = .
-        return scalar hi      = .
-        return scalar mphi    = .
-        return scalar stilde  = .
-        matrix _apexogVTGT    = J(`_n_endog', `_n_endog', .)
-        return matrix vtgt    = _apexogVTGT
-        exit
+            _apexogna `_nt'
+            return add
+            exit
     }
 
     * Guard 1: the probit must have used the FULL touse sample.  Under perfect
@@ -2655,23 +2955,9 @@ program _apexogfit, rclass
     }
     if "`_bad'" != "" {
         di as text "  [warn] `_bad'; returning missing for this fit."
-        matrix _apexogAPE_vec = J(`_n_endog', 1, .)
-        matrix _apexogSE_vec  = J(`_n_endog', 1, .)
-        matrix _apexogLO_vec  = J(`_n_endog', 1, .)
-        matrix _apexogHI_vec  = J(`_n_endog', 1, .)
-        return matrix ape_vec = _apexogAPE_vec
-        return matrix se_vec  = _apexogSE_vec
-        return matrix lo_vec  = _apexogLO_vec
-        return matrix hi_vec  = _apexogHI_vec
-        return scalar ape     = .
-        return scalar se      = .
-        return scalar lo      = .
-        return scalar hi      = .
-        return scalar mphi    = .
-        return scalar stilde  = .
-        matrix _apexogVTGT    = J(`_n_endog', `_n_endog', .)
-        return matrix vtgt    = _apexogVTGT
-        exit
+            _apexogna `_nt'
+            return add
+            exit
     }
 
     * Save probit results
@@ -2681,6 +2967,7 @@ program _apexogfit, rclass
     * Mata: compute MT-corrected V_beta and per-endog APE delta-method SEs.
     * The four matrices below are filled by Mata and returned to the caller.
     if "`debug'" != "" di as text "[debug _apexogfit] entering Mata MT+APE..."
+    scalar _apexogSEP = 0
     capture noisily ///
     mata: _apexogfit_apese_mt("`yvar'", "`endoglist'", "`chat0list'",         ///
                             "`offvar'",                                     ///
@@ -2688,27 +2975,22 @@ program _apexogfit, rclass
                             "`exoglist'", "`ivlist'",                       ///
                             "`aiex'", "`aiez'", "`aiexz'", `aiecase',       ///
                             "`cfprodlist'",                                 ///
+                            "`exidx'", "`exvars'", "`prodendog'", "`prodab'", ///
                             "_apexogAPE_vec", "_apexogSE_vec",                  ///
                             "_apexogLO_vec",  "_apexogHI_vec", `level')
-    if _rc != 0 {
-        di as error "[_apexogfit] Mata MT+APE failed (rc=`_rc')."
-        matrix _apexogAPE_vec = J(`_n_endog', 1, .)
-        matrix _apexogSE_vec  = J(`_n_endog', 1, .)
-        matrix _apexogLO_vec  = J(`_n_endog', 1, .)
-        matrix _apexogHI_vec  = J(`_n_endog', 1, .)
-        return matrix ape_vec = _apexogAPE_vec
-        return matrix se_vec  = _apexogSE_vec
-        return matrix lo_vec  = _apexogLO_vec
-        return matrix hi_vec  = _apexogHI_vec
-        return scalar ape     = .
-        return scalar se      = .
-        return scalar lo      = .
-        return scalar hi      = .
-        return scalar mphi    = .
-        return scalar stilde  = .
-        matrix _apexogVTGT    = J(`_n_endog', `_n_endog', .)
-        return matrix vtgt    = _apexogVTGT
+    local _rc = _rc
+    if `_rc' == 1 error 1                     // Break
+    if `_rc' == 0 & scalar(_apexogSEP) == 1 {
+        di as text "  [warn] the regressors separate the outcomes (perfect prediction); returning missing for this fit."
+        _apexogna `_nt'
+        return add
         exit
+    }
+    if `_rc' != 0 {
+        di as error "[_apexogfit] Mata MT+APE failed (rc=`_rc')."
+            _apexogna `_nt'
+            return add
+            exit
     }
 
     * v0.20: exact Pr-scale value of each instrument's violation at this
@@ -2778,10 +3060,223 @@ program _apexoggpr, rclass
 end
 
 *==============================================================================
+* _apexogna (v0.23.0): the r() results of a fit that failed (nt = number of targets)
+*==============================================================================
+program _apexogna, rclass
+    args nt
+    foreach _m in ape_vec se_vec lo_vec hi_vec {
+        matrix _apexogNA = J(`nt', 1, .)
+        return matrix `_m' = _apexogNA
+    }
+    matrix _apexogNA = J(`nt', `nt', .)
+    return matrix vtgt = _apexogNA
+    foreach _s in ape se lo hi mphi stilde {
+        return scalar `_s' = .
+    }
+end
+
+*==============================================================================
+* _apexogpnewton (v0.23.0): exact maximum of a probit log likelihood at which
+* Stata's probit stalled with r(430).  probit replaces a probability below about
+* 1e-9 by that floor in the log likelihood, but not in the gradient; with such an
+* observation in the data its steps are backed up forever, up to a few tenths of
+* a standard error from the maximum.  Newton steps on the exact (log-scale,
+* concave) likelihood start from there.  e(b) is replaced; r(430) if there is no
+* interior maximum (separation).
+*==============================================================================
+program _apexogpnewton, eclass
+    syntax, y(string) x(string) touse(string) [offset(string) vce(string)]
+    local _off ""
+    if "`offset'" != "" local _off "offset(`offset')"
+    probit `y' `x' if `touse', `_off' `vce' nonrtolerance iterate(20)
+    qui count if `touse'
+    if e(N) < r(N) exit                  // perfect prediction: the caller reports it
+    fvrevar `x' if `touse'
+    local _xv `r(varlist)'
+    local _ok = 0
+    tempname B
+    mata: _apexogpnewton("`y'", "`_xv'", "`offset'", "`touse'", "`B'")
+    if !`_ok' error 430
+    matrix colnames `B' = `: colfullnames e(b)'
+    ereturn repost b = `B'
+end
+
+*==============================================================================
+* _apexogbase (v0.23.0): the variables behind a list of expanded terms; a
+* time-series operator stays part of the name (L.d is not d)
+*==============================================================================
+program _apexogbase, rclass
+    local vars ""
+    foreach t of local 0 {
+        _ms_parse_parts `t'
+        local n = cond(inlist("`r(type)'", "interaction", "product"), r(k_names), 0)
+        if `n' == 0 {
+            local v "`r(name)'"
+            if "`r(ts_op)'" != "" local v "`r(ts_op)'.`v'"
+            local vars `vars' `v'
+        }
+        forvalues i = 1/`n' {
+            local v "`r(name`i')'"
+            if "`r(ts_op`i')'" != "" local v "`r(ts_op`i')'.`v'"
+            local vars `vars' `v'
+        }
+    }
+    local vars : list uniq vars
+    return local vars "`vars'"
+end
+
+*==============================================================================
+* _apexogchk01 (v0.23.0): i.v in an interaction means a 0/1 variable
+*==============================================================================
+program _apexogchk01
+    args v touse spec
+    qui count if `touse' & !inlist(`v', 0, 1)
+    if r(N) > 0 {
+        _apexogerr "i.`v' in `spec': `v' takes values other than 0/1.  The effect is a difference between the values 0 and 1, so create a 0/1 variable first, e.g. gen byte `v'1 = (`v' == 2) if !missing(`v'), or write c.`v' to treat it as continuous."
+    }
+end
+
+*==============================================================================
+* _apexogterms (v0.23.0): how the control terms depend on the AIE interactors.
+* For every product term that contains x or z (c.x#c.x, 1.m#c.x, c.x#3.g, ...):
+*   - a copy of the target's own product x*z is dropped from the list;
+*   - a base-level term (coefficient zero by normalisation) is left alone;
+*   - otherwise the four expressions the AIE needs are returned in r(p_#),
+*     separated by |.  With t(x, z) the term as a function of the interactors:
+*       case 0 (both continuous):   dt/dx | dt/dz | d2t/dxdz | 0
+*       case 1/2 (C continuous, B 0/1):
+*                                   t at B=1 | t at B=0 | dt/dC at B=1 | dt/dC at B=0
+*       case 3 (both 0/1; x first): t(1,1) | t(1,0) | t(0,1) | t(0,0)
+* r(terms) = the list without copies, r(ex_terms) = the terms behind r(p_#).
+*==============================================================================
+program _apexogterms, rclass
+    syntax, x(string) z(string) xz(string) case(integer) touse(string)          ///
+        [terms(string)]
+    local n_ex  = 0
+    local n_dup = 0
+    local keep ""
+    local exs  ""
+    local xb = inlist(`case', 2, 3)
+    local zb = inlist(`case', 1, 3)
+    foreach t of local terms {
+        _ms_parse_parts `t'
+        if !inlist("`r(type)'", "interaction", "product") {
+            * a generated copy of the product (xz = x*z) is the target as well
+            local _pl = ("`r(type)'" == "variable" & !inlist("`t'", "`x'", "`z'"))
+            if `_pl' {
+                qui count if `touse' & reldif(`t', `xz') > 1e-6
+                if r(N) == 0 {
+                    local ++n_dup
+                    continue
+                }
+            }
+            local keep `keep' `t'
+            continue
+        }
+        local k    = r(k_names)
+        local omit = r(omit)
+        local isbase = 0
+        local px = 0
+        local pz = 0
+        local lx ""
+        local lz ""
+        local rest "1"
+        local pure = (`k' == 2)
+        forvalues i = 1/`k' {
+            local nm "`r(name`i')'"
+            local ts "`r(ts_op`i')'"
+            local lv = r(level`i')
+            if r(base`i') == 1 local isbase = 1
+            local which ""
+            if "`ts'" == "" & "`nm'" == "`x'" local which "x"
+            if "`ts'" == "" & "`nm'" == "`z'" local which "z"
+            if "`which'" == "" {
+                local pure = 0
+                if `lv' < .            local rest "`rest'*(`nm'==`lv')"
+                else if "`ts'" != ""   local rest "`rest'*(`ts'.`nm')"
+                else                   local rest "`rest'*(`nm')"
+            }
+            else if `lv' < . local l`which' `l`which'' `lv'
+            else             local p`which' = `p`which'' + 1
+        }
+        if `px' + `pz' == 0 & "`lx'`lz'" == "" {
+            local keep `keep' `t'
+            continue
+        }
+        if `omit' == 1 & `isbase' {
+            local keep `keep' `t'
+            continue
+        }
+        if `pure' {
+            * the target's own product, however it was written?
+            fvrevar `t'
+            local _tv `r(varlist)'
+            qui count if `touse' & reldif(`_tv', `xz') > 1e-12
+            if r(N) == 0 {
+                local ++n_dup
+                continue
+            }
+        }
+        foreach s in x z {
+            local v "``s''"
+            if ``s'b' {
+                * value of the interactor's part at 1 and at 0
+                local f`s'1 = 1
+                local f`s'0 = (`p`s'' == 0)
+                foreach l of local l`s' {
+                    local f`s'1 = `f`s'1' * (`l' == 1)
+                    local f`s'0 = `f`s'0' * (`l' == 0)
+                }
+            }
+            else {
+                if "`l`s''" != "" {
+                    _apexogerr "The AIE interactor `v' is treated as continuous but also enters the controls as a factor variable (`t').  Use c.`v' in the controls, or i.`v' in target() if it is 0/1."
+                }
+                if      `p`s'' == 0 local f`s' "1"
+                else if `p`s'' == 1 local f`s' "(`v')"
+                else                local f`s' "(`v'^`p`s'')"
+                if      `p`s'' == 0 local d`s' "0"
+                else if `p`s'' == 1 local d`s' "1"
+                else                local d`s' "(`p`s''*`v'^`=`p`s''-1')"
+            }
+        }
+        if `case' == 0 {
+            local e1 "`dx'*`fz'*`rest'"
+            local e2 "`fx'*`dz'*`rest'"
+            local e3 "`dx'*`dz'*`rest'"
+            local e4 "0"
+        }
+        else if `case' == 3 {
+            local e1 "`fx1'*`fz1'*`rest'"
+            local e2 "`fx1'*`fz0'*`rest'"
+            local e3 "`fx0'*`fz1'*`rest'"
+            local e4 "`fx0'*`fz0'*`rest'"
+        }
+        else {
+            local c = cond(`case' == 1, "x", "z")
+            local b = cond(`case' == 1, "z", "x")
+            local e1 "`f`c''*`f`b'1'*`rest'"
+            local e2 "`f`c''*`f`b'0'*`rest'"
+            local e3 "`d`c''*`f`b'1'*`rest'"
+            local e4 "`d`c''*`f`b'0'*`rest'"
+        }
+        local ++n_ex
+        return local p_`n_ex' "`e1'|`e2'|`e3'|`e4'"
+        local exs  `exs' `t'
+        local keep `keep' `t'
+    }
+    return local terms    "`keep'"
+    return local ex_terms "`exs'"
+    return scalar n_ex  = `n_ex'
+    return scalar n_dup = `n_dup'
+end
+
+*==============================================================================
 * _apexogerr: pretty error message
 *==============================================================================
 program _apexogerr
-    di as error `"`0'"'
+    args msg
+    di as error `"`msg'"'
     exit 198
 end
 
@@ -2966,6 +3461,226 @@ void _apexogsweep_pct(real scalar level)
 }
 
 // ----------------------------------------------------------------------------
+// _apexogseparated (v0.23.0): 1 if a probit "solution" is a sign of separation:
+// no information left (all fitted probabilities 0 or 1), or a fitted index with
+// a standard error above 1,000.  Both are free of the units and the origin of
+// the regressors.  U = inverse Hessian, w = observation weights of the Hessian.
+// ----------------------------------------------------------------------------
+real scalar _apexogseparated(real matrix X, real matrix U, real colvector w)
+{
+    return(mean(w) < 1e-12 | max(rowsum((X*U):*X)) > 1e6)
+}
+
+// ----------------------------------------------------------------------------
+// _apexogpnewton (v0.23.0): see the program of the same name.  Damped Newton on
+// the exact probit log likelihood; columns that probit omitted stay at zero.
+// Accepts a point with g'H^{-1}g < 1e-14 unless _apexogseparated() says that
+// there is no finite maximum.
+// ----------------------------------------------------------------------------
+void _apexogpnewton(string scalar yname, string scalar xnames, string scalar offname,
+                    string scalar touse, string scalar bname)
+{
+    real matrix    X, H, Hi
+    real colvector y, q, off, b, bn, eta, psi, g, step
+    real rowvector b0, v0, keep
+    real scalar    ll, lln, it, h, crit
+    y  = (st_data(., yname, touse) :!= 0)
+    X  = (st_data(., tokens(xnames), touse), J(rows(y), 1, 1))
+    b0 = st_matrix("e(b)")
+    v0 = diagonal(st_matrix("e(V)"))'
+    if (cols(b0) != cols(X)) return
+    off  = (offname != "") ? st_data(., offname, touse) : J(rows(y), 1, 0)
+    keep = selectindex((b0 :!= 0) :| (v0 :!= 0))
+    X    = X[., keep]
+    b    = b0[keep]'
+    q    = 2:*y :- 1
+    eta  = X*b + off
+    ll   = sum(lnnormal(q:*eta))
+    for (it = 1; it <= 100; it++) {
+        psi  = q :* exp(lnnormalden(eta) - lnnormal(q:*eta))
+        g    = cross(X, psi)
+        H    = cross(X, psi:*(eta + psi), X)
+        Hi   = invsym(H)
+        step = Hi*g
+        crit = (g'step)[1, 1]
+        if (hasmissing(step)) return
+        if (crit < 1e-14) {
+            if (_apexogseparated(X, Hi, psi:*(eta + psi))) return
+            b0[keep] = b'
+            st_matrix(bname, b0)
+            st_local("_ok", "1")
+            return
+        }
+        for (h = 1; h > 1e-8; h = h/2) {
+            bn  = b + h:*step
+            eta = X*bn + off
+            lln = sum(lnnormal(q:*eta))
+            if (lln >= ll - 1e-12*abs(ll)) break
+        }
+        if (h <= 1e-8) return
+        b  = bn
+        ll = lln
+    }
+}
+
+// ----------------------------------------------------------------------------
+// _apexogestim (v0.23.0): are the linear combinations in the rows of R
+// estimable from the design X when some of its columns were omitted?
+// An omitted column o is zero or a combination of the retained ones,
+// X_o = X_keep*C_o.  A counterfactual (or derivative) row r is estimable iff it
+// satisfies the same relation, r_o = r_keep*C_o; otherwise the effect depends
+// on which of the collinear columns the software happened to omit.  This is the
+// rule behind margins' "not estimable", and it does not depend on the order of
+// the regressors.  Returns 1 (estimable) or 0.
+// ----------------------------------------------------------------------------
+real scalar _apexogestim(real matrix X, real rowvector omit, real matrix R)
+{
+    real rowvector keep, om
+    real matrix    Xo, C
+    real colvector D
+    real scalar    j, s
+    om = selectindex(omit)
+    if (cols(om) == 0) return(1)
+    keep = selectindex(!omit)
+    Xo   = X[., om]
+    C    = J(cols(keep), cols(om), 0)
+    for (j = 1; j <= cols(om); j++) {
+        if (any(Xo[., j] :!= 0)) C[., j] = qrsolve(X[., keep], Xo[., j])
+    }
+    for (j = 1; j <= cols(om); j++) {
+        D = R[., om[j]] - R[., keep]*C[., j]
+        s = max(abs(Xo[., j]))
+        if (s == 0) s = max((max(abs(R[., om[j]])), 1e-300))
+        if (max(abs(D)) > 1e-6*s) return(0)
+    }
+    return(1)
+}
+
+// ----------------------------------------------------------------------------
+// _apexogaierows (v0.23.0): the design rows an AIE needs, evaluated at the
+// counterfactual values of the interactors, stacked over the parts below.
+// ix, iz, ixz: columns of the interactors and their product in the design x;
+// ex: columns of other terms that contain an interactor, with their four
+// counterfactual / derivative columns in E = (E1, E2, E3, E4) (_apexogterms).
+//   case 0:   d x/dX, d x/dZ, d2 x/dXdZ
+//   case 1/2: x at B=1, x at B=0, d x/dC at B=1, d x/dC at B=0
+//   case 3:   x at (1,1), (1,0), (0,1), (0,0)
+// ----------------------------------------------------------------------------
+pointer(real matrix) rowvector _apexogaierows(real matrix x, real scalar aie_case,
+        real scalar ix, real scalar iz, real scalar ixz, real rowvector ex,
+        real matrix E)
+{
+    pointer(real matrix) rowvector P
+    real matrix r
+    real scalar n, q, ne, ic, ib, jx, jz
+    n  = rows(x)
+    ne = cols(ex)
+    P  = J(1, 0, NULL)
+    if (aie_case == 0) {
+        for (q = 1; q <= 3; q++) {
+            r = J(n, cols(x), 0)
+            if (q == 1) {
+                r[., ix]  = J(n, 1, 1)
+                r[., ixz] = x[., iz]
+            }
+            else if (q == 2) {
+                r[., iz]  = J(n, 1, 1)
+                r[., ixz] = x[., ix]
+            }
+            else r[., ixz] = J(n, 1, 1)
+            if (ne > 0) r[., ex] = E[|1, (q-1)*ne+1 \ n, q*ne|]
+            P = (P, &(r :+ 0))
+        }
+    }
+    else if (aie_case == 3) {
+        q = 0
+        for (jx = 1; jx >= 0; jx--) {
+            for (jz = 1; jz >= 0; jz--) {
+                q++
+                r = x
+                r[., ix]  = J(n, 1, jx)
+                r[., iz]  = J(n, 1, jz)
+                r[., ixz] = J(n, 1, jx*jz)
+                if (ne > 0) r[., ex] = E[|1, (q-1)*ne+1 \ n, q*ne|]
+                P = (P, &(r :+ 0))
+            }
+        }
+    }
+    else {
+        ic = (aie_case == 1) ? ix : iz
+        ib = (aie_case == 1) ? iz : ix
+        for (q = 1; q <= 4; q++) {
+            if (q <= 2) {
+                r = x
+                r[., ib]  = J(n, 1, 2 - q)
+                r[., ixz] = (2 - q) :* x[., ic]
+            }
+            else {
+                r = J(n, cols(x), 0)
+                r[., ic]  = J(n, 1, 1)
+                r[., ixz] = J(n, 1, 4 - q)
+            }
+            if (ne > 0) r[., ex] = E[|1, (q-1)*ne+1 \ n, q*ne|]
+            P = (P, &(r :+ 0))
+        }
+    }
+    return(P)
+}
+
+// ----------------------------------------------------------------------------
+// _apexogaieid (v0.23.0): 1 if the AIE is identified given the omitted columns
+// ----------------------------------------------------------------------------
+real scalar _apexogaieid(real matrix x, real rowvector omit, real scalar aie_case,
+        real scalar ix, real scalar iz, real scalar ixz, real rowvector ex,
+        real matrix E)
+{
+    pointer(real matrix) rowvector P
+    real scalar q
+    if (!any(omit)) return(1)
+    P = _apexogaierows(x, aie_case, ix, iz, ixz, ex, E)
+    for (q = 1; q <= cols(P); q++) {
+        if (!_apexogestim(x, omit, *P[q])) return(0)
+    }
+    return(1)
+}
+
+// ----------------------------------------------------------------------------
+// _apexogsquare (v0.23.0): is one of the plain controls a quadratic function of
+// v (v^2, v^2/100, (v - mean)^2, ...)?  Regresses v^2 on (1, v, control) for
+// each; an exact fit that v alone does not give names the control in the local
+// macro _sq.  Variables that take only two values are skipped (v^2 is linear
+// in v there).
+// ----------------------------------------------------------------------------
+void _apexogsquare(string scalar vname, string scalar others, string scalar touse)
+{
+    string rowvector o
+    real colvector v, s, c, rv, rc
+    real scalar j, vv, ss, cc
+    v = st_data(., vname, touse)
+    if (rows(uniqrows(v)) <= 2) return
+    s  = v:^2
+    s  = s :- mean(s)
+    v  = v :- mean(v)
+    vv = cross(v, v)
+    ss = cross(s, s)
+    rv = s - v*(cross(v, s)/vv)            // v^2 net of v
+    o  = tokens(others)
+    for (j = 1; j <= cols(o); j++) {
+        if (strpos(o[j], ".") | strpos(o[j], "#")) continue
+        c  = st_data(., o[j], touse)
+        c  = c :- mean(c)
+        cc = cross(c, c)
+        if (cc == 0) continue
+        rc = c - v*(cross(v, c)/vv)        // the control net of v
+        if (cross(rc, rc) <= 1e-10*cc) continue
+        if (cross(rv, rv) - cross(rc, rv)^2/cross(rc, rc) <= 1e-10*cross(rv, rv)) {
+            st_local("_sq", o[j])
+            return
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
 // _apexogfit_meat (v0.21.0): outer product of per-observation contributions,
 // summed within clusters first when clustered == 1 (sort_idx / info from
 // order() and panelsetup() on the cluster id).
@@ -3053,6 +3768,8 @@ void _apexogfit_apese_mt(string scalar yvar,
                        string scalar aiex_name,    string scalar aiez_name,
                        string scalar aiexz_name,   real scalar   aie_case,
                        string scalar cfprodnames,
+                       string scalar exidx,        string scalar exvars,
+                       string scalar prodname,     string scalar prodab,
                        string scalar mname_ape,    string scalar mname_se,
                        string scalar mname_lo,     string scalar mname_hi,
                        real scalar   level)
@@ -3207,11 +3924,25 @@ void _apexogfit_apese_mt(string scalar yvar,
     st_numscalar("_apexogSTILDE",
         1/sqrt(1 + b_cf_col' * variance(CHAT) * b_cf_col))
     psi      = (y :- Phi_eta) :* phi_eta :/ (Phi_eta :* Phim_eta)
+    // v0.23.0: beyond |eta| of about 38 the ratio above is 0/0; the same quantity
+    // in logs, phi/Phi for y = 1 and -phi/(1-Phi) for y = 0, stays finite
+    if (hasmissing(psi)) {
+        real colvector psi_log
+        psi_log = (y:==1) :* exp(lnnormalden(eta) - lnnormal(eta)) -
+                  (y:==0) :* exp(lnnormalden(eta) - lnnormal(-eta))
+        psi = editmissing(psi, 0) + (psi :>= .) :* psi_log
+    }
     psi_eta_psi = psi :* (eta :+ psi)
 
     // ---------- probit Hessian H_b ----------
     H_b = cross(x_main, psi_eta_psi, x_main)
     U_2 = invsym(H_b)
+    // v0.23.0: probit can report convergence under complete separation, with an
+    // effect of 0 and a standard error of 0
+    if (_apexogseparated(x_main, U_2, psi_eta_psi)) {
+        st_numscalar("_apexogSEP", 1)
+        return
+    }
 
     // ---------- accumulate first-stage contributions ----------
     // For each endog k:
@@ -3375,6 +4106,33 @@ void _apexogfit_apese_mt(string scalar yvar,
         b_Z_coef  = b_pr[Z_xmcol]
         b_XZ_coef = b_pr[XZ_idx]
 
+        // v0.23.0: other terms that contain an interactor (c.x#c.x, c.x#3.g, a
+        // declared interaction that is not the target): their columns ex_c of
+        // x_main and, per term, the four columns of _apexogterms.
+        real rowvector ex_c
+        real matrix    EXV, E1, E2, E3, E4
+        real colvector b_ex
+        real scalar    ne, e_i
+        ex_c = strtoreal(tokens(exidx))
+        ne   = cols(ex_c)
+        EXV  = J(n_obs, 0, .)
+        b_ex = J(0, 1, .)
+        if (ne > 0) {
+            EXV  = st_data(., tokens(exvars), touse)
+            E1   = EXV[|1, 1        \ n_obs, ne|]
+            E2   = EXV[|1, ne+1     \ n_obs, 2*ne|]
+            E3   = EXV[|1, 2*ne+1   \ n_obs, 3*ne|]
+            E4   = EXV[|1, 3*ne+1   \ n_obs, 4*ne|]
+            b_ex = b_pr[ex_c]'
+        }
+        // v0.23.0: identified?  (asked for by the baseline fit only)
+        if (st_numscalar("_apexogNOTID") == -1) {
+            real rowvector om_c
+            om_c = (b_pr :== 0) :& (diagonal(st_matrix("_apexogPR_V"))' :== 0)
+            st_numscalar("_apexogNOTID", !_apexogaieid(x_main, om_c, aie_case,
+                X_xmcol, Z_xmcol, XZ_idx, ex_c, EXV))
+        }
+
         // Branch on case.  Each branch fills AIE_pt and J_beta_aie (1 x nx).
         J_beta_aie = J(1, nx, 0)
 
@@ -3385,7 +4143,13 @@ void _apexogfit_apese_mt(string scalar yvar,
             real colvector a_aie, b_aie, w_aie, T_aie, AIE_i_c, phi_T_aie
             a_aie  = b_X_coef :+ b_XZ_coef :* Z_val
             b_aie  = b_Z_coef :+ b_XZ_coef :* X_val
+            if (ne > 0) {
+                // a = d eta/dX, b = d eta/dZ gain the other terms' derivatives
+                a_aie = a_aie + E1*b_ex
+                b_aie = b_aie + E2*b_ex
+            }
             w_aie  = b_XZ_coef :- eta :* a_aie :* b_aie
+            if (ne > 0) w_aie = w_aie + E3*b_ex
             AIE_i_c = phi_eta :* w_aie
             AIE_pt  = mean(AIE_i_c)
 
@@ -3400,6 +4164,12 @@ void _apexogfit_apese_mt(string scalar yvar,
             J_beta_aie[XZ_idx]  = J_beta_aie[XZ_idx] + mean(phi_eta)             ///
                                 - mean(phi_eta :* eta :* Z_val :* b_aie)         ///
                                 - mean(phi_eta :* eta :* a_aie :* X_val)
+            for (e_i = 1; e_i <= ne; e_i++) {
+                J_beta_aie[ex_c[e_i]] = J_beta_aie[ex_c[e_i]]                    ///
+                                + mean(phi_eta :* E3[., e_i])                    ///
+                                - mean(phi_eta :* eta :* E1[., e_i] :* b_aie)    ///
+                                - mean(phi_eta :* eta :* a_aie :* E2[., e_i])
+            }
         }
         else if (aie_case == 1 | aie_case == 2) {
             // -------- CASE 1 or 2: cts-by-binary (or binary-by-cts) ----------
@@ -3429,12 +4199,23 @@ void _apexogfit_apese_mt(string scalar yvar,
             w_pen = b_BIN :+ b_XZ_coef :* CTS_val
             eta_b1 = eta + (1 :- BIN_val) :* w_pen
             eta_b0 = eta -        BIN_val  :* w_pen
+            // v0.23.0: c_b1, c_b0 = the slope d eta/dC at B = 1 and B = 0; other
+            // terms t shift the two indices by b_t*(t at B=k minus t observed)
+            real matrix c_b1, c_b0
+            c_b1 = b_CTS + b_XZ_coef
+            c_b0 = b_CTS
+            if (ne > 0) {
+                eta_b1 = eta_b1 + (E1 - x_main[., ex_c])*b_ex
+                eta_b0 = eta_b0 + (E2 - x_main[., ex_c])*b_ex
+                c_b1   = c_b1 :+ E3*b_ex
+                c_b0   = c_b0 :+ E4*b_ex
+            }
             phi_b1 = normalden(eta_b1)
             phi_b0 = normalden(eta_b0)
             // act = b_CTS + b_XZ * B (the active derivative coefficient)
             //   at B=1: act = b_CTS + b_XZ
             //   at B=0: act = b_CTS
-            AIE_i_cb = phi_b1 :* (b_CTS + b_XZ_coef) :- phi_b0 :* b_CTS
+            AIE_i_cb = phi_b1 :* c_b1 :- phi_b0 :* c_b0
             AIE_pt    = mean(AIE_i_cb)
 
             // Jacobian.  Build "generic" piece phi_b1*(...)*x_main[k] etc., and
@@ -3471,7 +4252,7 @@ void _apexogfit_apese_mt(string scalar yvar,
             // For clean accounting, recompute the J_beta entries for the three
             // special columns explicitly (overriding any earlier generic value).
             real colvector G_i
-            G_i = -eta_b1 :* phi_b1 :* (b_CTS + b_XZ_coef) :+ eta_b0 :* phi_b0 :* b_CTS
+            G_i = -eta_b1 :* phi_b1 :* c_b1 :+ eta_b0 :* phi_b0 :* c_b0
             Dq  = G_i                                  // d AIE_i / d(index shift)
             for (j = 1; j <= nx; j++) {
                 J_beta_aie[j] = mean(G_i :* x_main[., j])
@@ -3487,14 +4268,21 @@ void _apexogfit_apese_mt(string scalar yvar,
             // -- NOT via eta_b0 -- the correct value is:
             //   mean( -eta_b1 * phi_b1 * (b_CTS+b_XZ) * 1 )
             //  = mean( -eta_b1 * phi_b1 * (b_CTS+b_XZ) ).
-            J_beta_aie[BIN_xmcol] = mean(-eta_b1 :* phi_b1 :* (b_CTS + b_XZ_coef))
+            J_beta_aie[BIN_xmcol] = mean(-eta_b1 :* phi_b1 :* c_b1)
             // XZ_idx correction (replace generic):
             //   ∂AIE_i/∂b_XZ = -eta_b1*phi_b1*(b_CTS+b_XZ) * CTS_i + phi_b1
             //                   (the b_XZ term in the b_CTS+b_XZ multiplier kicks in
             //                    via the explicit coefficient deriv)
             //                  - 0   (eta_b0 derivative is 0)
-            J_beta_aie[XZ_idx] = mean(-eta_b1 :* phi_b1 :* (b_CTS + b_XZ_coef) :* CTS_val) ///
+            J_beta_aie[XZ_idx] = mean(-eta_b1 :* phi_b1 :* c_b1 :* CTS_val) ///
                                 + mean(phi_b1)
+            // other terms: index at B=k uses t's value there, slope its dt/dC
+            for (e_i = 1; e_i <= ne; e_i++) {
+                J_beta_aie[ex_c[e_i]] =                                          ///
+                      mean(-eta_b1 :* phi_b1 :* c_b1 :* E1[., e_i])              ///
+                    + mean( eta_b0 :* phi_b0 :* c_b0 :* E2[., e_i])              ///
+                    + mean(phi_b1 :* E3[., e_i]) - mean(phi_b0 :* E4[., e_i])
+            }
         }
         else if (aie_case == 3) {
             // -------- CASE 3: binary-by-binary (2nd discrete difference) ------
@@ -3513,6 +4301,13 @@ void _apexogfit_apese_mt(string scalar yvar,
             eta_10 = eta + (1 :- X_val):*b_X_coef + (0 :- Z_val):*b_Z_coef + (0 :- X_val:*Z_val):*b_XZ_coef
             eta_01 = eta + (0 :- X_val):*b_X_coef + (1 :- Z_val):*b_Z_coef + (0 :- X_val:*Z_val):*b_XZ_coef
             eta_00 = eta + (0 :- X_val):*b_X_coef + (0 :- Z_val):*b_Z_coef + (0 :- X_val:*Z_val):*b_XZ_coef
+            if (ne > 0) {
+                // v0.23.0: other terms at their counterfactual values
+                eta_11 = eta_11 + (E1 - x_main[., ex_c])*b_ex
+                eta_10 = eta_10 + (E2 - x_main[., ex_c])*b_ex
+                eta_01 = eta_01 + (E3 - x_main[., ex_c])*b_ex
+                eta_00 = eta_00 + (E4 - x_main[., ex_c])*b_ex
+            }
             Phi_11 = normal(eta_11)
             Phi_10 = normal(eta_10)
             Phi_01 = normal(eta_01)
@@ -3549,6 +4344,10 @@ void _apexogfit_apese_mt(string scalar yvar,
             J_beta_aie[X_xmcol] = mean(phi_11 - phi_10)
             J_beta_aie[Z_xmcol] = mean(phi_11 - phi_01)
             J_beta_aie[XZ_idx]  = mean(phi_11)
+            for (e_i = 1; e_i <= ne; e_i++) {
+                J_beta_aie[ex_c[e_i]] = mean(phi_11 :* E1[., e_i] -              ///
+                    phi_10 :* E2[., e_i] - phi_01 :* E3[., e_i] + phi_00 :* E4[., e_i])
+            }
         }
         else {
             _error("_apexogfit_apese_mt: unknown aie_case = " + strofreal(aie_case))
@@ -3584,23 +4383,70 @@ void _apexogfit_apese_mt(string scalar yvar,
         return
     }
 
-    // ====== APE branch (existing): per-endog loop ======
-    ape_vec = J(n_endog, 1, .)
-    se_vec  = J(n_endog, 1, .)
-    lo_vec  = J(n_endog, 1, .)
-    hi_vec  = J(n_endog, 1, .)
-    Jall    = J(nx, n_endog, 0)      // stacked Jacobians for the cross-target cov
-    L       = J(n_obs, n_endog, 0)   // per-target full influence functions (v0.21.0)
+    // ====== APE branch: loop over the targets ======
+    // v0.23.0: the targets are the endogenous regressors other than the product
+    // of a declared interaction A*B.  For a target that is A or B the product
+    // moves with it: the effect uses d eta/d d = b_d + b_AB*(the other variable)
+    // (2*b_AB*d for a declared square), or the product at d = 1 and d = 0.
+    real rowvector   tg
+    string rowvector pab
+    real scalar      n_t, tt, p_col, b_p, haspr
+    real colvector   M_eff, P_1, P_0, slope_i
+    tg  = selectindex(endogs :!= prodname)
+    n_t = cols(tg)
+    p_col = .
+    pab   = tokens(prodab)
+    if (prodname != "") p_col = d_start_idx + selectindex(endogs :== prodname)[1] - 1
+    ape_vec = J(n_t, 1, .)
+    se_vec  = J(n_t, 1, .)
+    lo_vec  = J(n_t, 1, .)
+    hi_vec  = J(n_t, 1, .)
+    Jall    = J(nx, n_t, 0)          // stacked Jacobians for the cross-target cov
+    L       = J(n_obs, n_t, 0)       // per-target full influence functions (v0.21.0)
 
-    for (t = 1; t <= n_endog; t++) {
+    for (tt = 1; tt <= n_t; tt++) {
+        t = tg[tt]
         target_idx_t      = d_start_idx + t - 1
         chat_target_idx_t = chat_start_idx + t - 1     // (kept for clarity)
         b_d_t             = b_pr[target_idx_t]
         binary_d_t        = all(D[., t] :== 0 :| D[., t] :== 1)
 
         J_beta = J(1, nx, 0)
+        haspr = 0
+        if (prodname != "") haspr = any(pab :== endogs[t])
 
-        if (binary_d_t) {
+        if (haspr) {
+            b_p = b_pr[p_col]
+            if (pab[1] == pab[2]) {
+                M_eff = 2 :* D[., t]
+                P_1   = J(n_obs, 1, 1)
+            }
+            else {
+                M_eff = st_data(., (pab[1] == endogs[t]) ? pab[2] : pab[1], touse)
+                P_1   = M_eff
+            }
+            P_0 = J(n_obs, 1, 0)
+            if (binary_d_t) {
+                eta_1    = eta + b_d_t :* (1 :- D[., t]) + b_p :* (P_1 - x_main[., p_col])
+                eta_0    = eta - b_d_t :*  D[., t]       + b_p :* (P_0 - x_main[., p_col])
+                phi_1    = normalden(eta_1)
+                phi_0    = normalden(eta_0)
+                Dq       = phi_1 - phi_0
+                ape_vec[tt] = mean(normal(eta_1) - normal(eta_0))
+                J_beta   = mean(Dq :* x_main)
+                J_beta[target_idx_t] = mean(phi_1)
+                J_beta[p_col]        = mean(phi_1 :* P_1)
+            }
+            else {
+                slope_i  = b_d_t :+ b_p :* M_eff
+                Dq       = -eta :* phi_eta :* slope_i
+                ape_vec[tt] = mean(phi_eta :* slope_i)
+                J_beta   = mean(Dq :* x_main)
+                J_beta[target_idx_t] = J_beta[target_idx_t] + mean(phi_eta)
+                J_beta[p_col]        = J_beta[p_col] + mean(phi_eta :* M_eff)
+            }
+        }
+        else if (binary_d_t) {
             // Discrete-change APE on d_target = d_t.
             eta_1    = eta + b_d_t :* (1 :- D[., t])
             eta_0    = eta - b_d_t :*  D[., t]
@@ -3609,7 +4455,7 @@ void _apexogfit_apese_mt(string scalar yvar,
             phi_1    = normalden(eta_1)
             phi_0    = normalden(eta_0)
             diff_phi = phi_1 - phi_0
-            ape_vec[t] = mean(Phi_1 - Phi_0)
+            ape_vec[tt] = mean(Phi_1 - Phi_0)
             Dq         = diff_phi                      // d q_i / d(index shift)
 
             // Jacobian:
@@ -3638,7 +4484,7 @@ void _apexogfit_apese_mt(string scalar yvar,
         else {
             // Slope APE: mean(phi(eta)) * b_d_t
             mean_phi   = mean(phi_eta)
-            ape_vec[t] = mean_phi * b_d_t
+            ape_vec[tt] = mean_phi * b_d_t
             mean_term  = -eta :* phi_eta
             Dq         = b_d_t :* mean_term            // d q_i / d(index shift)
 
@@ -3661,12 +4507,12 @@ void _apexogfit_apese_mt(string scalar yvar,
             J_beta[cons_idx] = b_d_t * mean(mean_term)
         }
 
-        Jall[., t] = J_beta'
+        Jall[., tt] = J_beta'
 
         // Full two-step influence function of target t (v0.21.0; through
         // v0.20.1 the SE was sqrt(J_beta * V_beta_MT * J_beta')).
         J_pi    = mean(Dq :* GWD)                      // 1 x sum_k nw_k
-        L[., t] = psi2 * J_beta' + PSI1 * J_pi'
+        L[., tt] = psi2 * J_beta' + PSI1 * J_pi'
     }
 
     // Full cross-target covariance = (cluster) outer product of the stacked
@@ -3675,7 +4521,7 @@ void _apexogfit_apese_mt(string scalar yvar,
     Vtgt = _apexogfit_meat(L, sort_idx, info, clustered)
     Vtgt = (Vtgt + Vtgt') / 2
     st_matrix("_apexogVTGT", Vtgt)
-    for (t = 1; t <= n_endog; t++) {
+    for (t = 1; t <= n_t; t++) {
         se_sq_t = Vtgt[t, t]
         if (se_sq_t < 0) {
             printf("{err}_apexogfit_apese_mt: variance = %g < 0 for target %g.\n", se_sq_t, t)
@@ -3692,10 +4538,10 @@ void _apexogfit_apese_mt(string scalar yvar,
     st_matrix(mname_se,  se_vec)
     st_matrix(mname_lo,  lo_vec)
     st_matrix(mname_hi,  hi_vec)
-    st_matrixrowstripe(mname_ape, (J(n_endog, 1, ""), endogs'))
-    st_matrixrowstripe(mname_se,  (J(n_endog, 1, ""), endogs'))
-    st_matrixrowstripe(mname_lo,  (J(n_endog, 1, ""), endogs'))
-    st_matrixrowstripe(mname_hi,  (J(n_endog, 1, ""), endogs'))
+    st_matrixrowstripe(mname_ape, (J(n_t, 1, ""), endogs[tg]'))
+    st_matrixrowstripe(mname_se,  (J(n_t, 1, ""), endogs[tg]'))
+    st_matrixrowstripe(mname_lo,  (J(n_t, 1, ""), endogs[tg]'))
+    st_matrixrowstripe(mname_hi,  (J(n_t, 1, ""), endogs[tg]'))
 }
 
 // ----------------------------------------------------------------------------
@@ -3825,6 +4671,7 @@ void _apexogfit_bp_aie(string scalar dname,     string scalar offvarname,
                        string scalar exognames,
                        string scalar aiex,      string scalar aiez,
                        string scalar aiexz,     real scalar   aie_case,
+                       string scalar exidx,     string scalar exvars,
                        string scalar mname_ape, string scalar mname_se,
                        string scalar mname_lo,  string scalar mname_hi,
                        real scalar   level)
@@ -3834,7 +4681,7 @@ void _apexogfit_bp_aie(string scalar dname,     string scalar offvarname,
     real matrix      X_exog, x1, V, xc
     real colvector   d, off, eta, ec, ph, aie_i, Cv
     real rowvector   b, b1, Jb, J1, Jk
-    real scalar      n_obs, n1, K, nxc, ix, iz, ixz, ic, ib, j, k, s, cc
+    real scalar      n_obs, n1, K, nxc, ix, iz, ixz, ic, ib, j, k, s
     real scalar      aie, se_sq, se, z_crit
     string scalar    touse, eq1
 
@@ -3869,6 +4716,18 @@ void _apexogfit_bp_aie(string scalar dname,     string scalar offvarname,
     if (ix == . | iz == . | ixz == .) {
         _error("_apexogfit_bp_aie: interactors or their product not found in the outcome equation.")
     }
+    // v0.23.0: other terms that contain an interactor, and identification (see
+    // the control-function AIE code)
+    real rowvector ex_c, om_c
+    real matrix    EXV
+    real scalar    ne, q
+    ex_c = strtoreal(tokens(exidx))
+    ne   = cols(ex_c)
+    EXV  = (ne > 0) ? st_data(., tokens(exvars), touse) : J(n_obs, 0, .)
+    if (st_numscalar("_apexogNOTID") == -1) {
+        om_c = (b1 :== 0) :& (diagonal(V)'[|1 \ n1|] :== 0)
+        st_numscalar("_apexogNOTID", !_apexogaieid(x1, om_c, aie_case, ix, iz, ixz, ex_c, EXV))
+    }
 
     eta = x1 * b1' + off
     st_numscalar("_apexogMPHI",   mean(normalden(eta)))
@@ -3884,6 +4743,10 @@ void _apexogfit_bp_aie(string scalar dname,     string scalar offvarname,
                 xc[., ix]  = J(n_obs, 1, j)
                 xc[., iz]  = J(n_obs, 1, k)
                 xc[., ixz] = J(n_obs, 1, j*k)
+                if (ne > 0) {
+                    q = 4 - 2*j - k                  // (1,1) (1,0) (0,1) (0,0) = 1..4
+                    xc[., ex_c] = EXV[|1, (q-1)*ne+1 \ n_obs, q*ne|]
+                }
                 ec    = xc * b1' + off
                 aie_i = aie_i + s :* normal(ec)
                 J1    = J1 + s :* mean(normalden(ec) :* xc)
@@ -3900,13 +4763,20 @@ void _apexogfit_bp_aie(string scalar dname,     string scalar offvarname,
             xc = x1
             xc[., ib]  = J(n_obs, 1, k)
             xc[., ixz] = Cv :* k
+            if (ne > 0) xc[., ex_c] = EXV[|1, (1-k)*ne+1 \ n_obs, (2-k)*ne|]
             ec = xc * b1' + off
             ph = normalden(ec)
-            cc = b1[ic] + k * b1[ixz]
-            aie_i = aie_i + s :* (ph :* cc)
-            Jk = mean((-ec :* ph :* cc) :* xc)
+            real matrix ccv, Dk
+            ccv = b1[ic] + k * b1[ixz]
+            if (ne > 0) {
+                Dk  = EXV[|1, (3-k)*ne+1 \ n_obs, (4-k)*ne|]    // d t/dC at B = k
+                ccv = ccv :+ Dk*b1[ex_c]'
+            }
+            aie_i = aie_i + s :* (ph :* ccv)
+            Jk = mean((-ec :* ph :* ccv) :* xc)
             Jk[ic] = Jk[ic] + mean(ph)
             if (k == 1) Jk[ixz] = Jk[ixz] + mean(ph)
+            if (ne > 0) Jk[ex_c] = Jk[ex_c] + mean(ph :* Dk)
             J1 = J1 + s :* Jk
         }
     }

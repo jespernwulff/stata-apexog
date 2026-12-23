@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.22.1  2026-12-01}{...}
+{* *! version 0.23.0  2026-12-23}{...}
 {vieweralsosee "[R] cfprobit" "help cfprobit"}{...}
 {vieweralsosee "[R] cfregress" "help cfregress"}{...}
 {vieweralsosee "[R] biprobit" "help biprobit"}{...}
@@ -29,7 +29,7 @@ bivariate probit) under plausibly-exogenous instruments (Conley, Hansen, & Rossi
 [{cmd:,} {it:options}]
 
 {phang}
-{it:depvar} must be coded 0/1.  Each {it:endog} may carry a {cmd:c.} or {cmd:i.} prefix (which sets the default first stage) or be a two-way interaction such as {cmd:c.d#c.X} of an endogenous treatment with a moderator (see the canonical case under Examples).  Weights and the {cmd:svy} prefix are not supported.  Typing {cmd:apexog} alone after estimation replays the posted results; {cmd:apexog, level(90)} replays at another level.
+{it:depvar} must be coded 0/1.  Each {it:endog} may carry a {cmd:c.} or {cmd:i.} prefix (which sets the default first stage) or be a two-way interaction such as {cmd:c.d#c.X} of an endogenous treatment with a moderator (see the canonical case under Examples).  {it:indepvars} may be empty, and may also follow the parentheses.  Weights and the {cmd:svy} prefix are not supported.  Typing {cmd:apexog} alone after estimation replays the posted results; {cmd:apexog, level(90)} replays at another level.
 
 {phang}
 where {it:method} is one of:
@@ -243,8 +243,8 @@ bivariate probit must be requested explicitly with {opt firststage(biprobit)}.
 Average Interaction Effect (AIE) for the interaction of {it:X} and
 {it:Z}, in the style of ginteff (Radean 2023).  {cmd:apexog}
 adds the interaction term {it:X} * {it:Z} to the regressor list
-automatically -- do NOT also write {cmd:c.X##c.Z} or {cmd:i.X##i.Z}
-in the varlist.  Both {it:X} and {it:Z} must appear among the
+automatically; if you write it as well, e.g. {cmd:c.X##c.Z}, it is used once
+(v0.23.0).  Both {it:X} and {it:Z} must appear among the
 exogenous OR endogenous regressors.  EITHER OR BOTH may be endogenous
 -- this is the canonical cfprobit use case (interaction of an
 endogenous treatment with an exogenous or endogenous moderator).
@@ -263,10 +263,18 @@ the appropriate AIE formula is used:
 {phang2}{ul:binary-by-binary} -- 2nd discrete difference of Phi:{p_end}
 {p 12 12 2}AIE = mean( Phi(eta|1,1) - Phi(eta|1,0) - Phi(eta|0,1) + Phi(eta|0,0) ){p_end}
 
-When an interactor is endogenous, the {it:X} * {it:d} tempvar is
-automatically EXCLUDED from that endog's first-stage regression
-(otherwise the first stage would be circular).  Its control function then
-covers the product as well, so the product needs no instrument of its own
+Other controls that contain {it:X} or {it:Z}, such as a square
+{cmd:c.X#c.X} or an interaction {cmd:c.X#i.g}, change with them and therefore
+enter the effect (v0.23.0; see {help apexog##terms:Methods and formulas}).
+They must be written in factor-variable notation: a variable generated
+beforehand is one more regressor to {cmd:apexog}.
+
+When an interactor is endogenous, the product {it:X} * {it:d} is
+automatically EXCLUDED from every first-stage regression: it is endogenous
+too.  (Through v0.22.1 it was excluded only from the first stage of {it:d};
+with a second endogenous regressor that biased the AIE.)  The control
+function of {it:d} then covers the product as well, so the product
+needs no instrument of its own
 (Wooldridge 2015, pp. 428-429, 437).  List the instruments interacted with the
 moderator in that endog's clause all the same, as in {cmd:(d = z c.z#c.X)}:
 the control function is right only if the first stage lets the instrument's
@@ -276,8 +284,9 @@ correction propagates first-stage uncertainty into the AIE delta-method
 SE in all three cases.  With {opt firststage(biprobit)} the product enters
 the outcome equation of the joint fit only, and the AIE must involve the
 0/1 treatment and an exogenous moderator (v0.22.0; see
-{help apexog##bpaie:AIE with the bivariate probit}).  Multi-level factor (3+ unique non-{0,1} values)
-interactors are not supported in v0.9.
+{help apexog##bpaie:AIE with the bivariate probit}).  A binary interactor must be
+coded 0/1, and an {cmd:i.} prefix on any other variable is refused: with three or
+more categories, create the 0/1 variable of interest.
 
 {dlgtab:UCI}
 
@@ -308,7 +317,10 @@ positive.
 
 {phang}
 {opt seed(#)} {hline 2} sets the random-number seed via {cmd:set seed}
-before drawing the gamma samples.  Use this for reproducibility.
+before drawing the gamma samples.  Use this for reproducibility.  Afterwards the
+random-number state is put back to what it was before the command (v0.23.0), so
+{opt seed()} can be used inside {cmd:bootstrap}, {cmd:simulate} and loops
+without making their replicates repeat.
 
 {phang}
 {opt distribution(type params)} {hline 2} non-Gaussian prior on gamma for
@@ -332,7 +344,8 @@ Gaussian prior.
 for each prior variance in {opt graphomega()} (a single value per step,
 broadcast to all instruments; Gaussian priors only) and report the
 convolved CI and prior-only band per step -- the CHR (2012) Figures 1-2
-"bounds as a function of the prior width" display, for the FIRST target.
+"bounds as a function of the prior width" display, for the AIE or the first
+APE selected in {opt target()}.
 Results are stored in {cmd:e(sweep)} (columns: delta mu lb ub lb_prior
 ub_prior); with {opt graph}, the sweep plot replaces the LTZ histogram.
 {opt graphmu()} sets per-step prior means (default zeros); {opt graphdelta()}
@@ -603,6 +616,13 @@ the moderator.  With {opt firststage(biprobit)} the single-clause form is the
 only one: the treatment is modelled jointly with the outcome, and the product
 needs no first stage of its own.{p_end}
 
+{pstd}{it:APE of a treatment that is also in a declared interaction.}  Without an
+AIE target, {cmd:(c.d c.d#c.X = z c.z#c.X)} reports the APE of {it:d} with the
+interaction included: the average of phi(eta) * (b_d + b_dX * X), as
+{cmd:margins, dydx(d)} would (v0.23.0; earlier versions left the interaction
+out).  The product is not a target of its own, because it cannot change without
+{it:d}.  The same holds for a declared square, {cmd:(d c.d#c.d = z c.z#c.z)}.{p_end}
+
 {pstd}{ul:A binary treatment interacted with a moderator: the recursive bivariate}
 {ul:probit (v0.22.0).  The moderator is a control, the treatment stands alone}
 {ul:in the clause, and the interacted instrument may carry its own violation:}{p_end}
@@ -638,15 +658,19 @@ regressors.{p_end}
 silently wrong answer:
 
 {phang2}- {it:depvar} must be coded 0/1 on the estimation sample (Stata's {cmd:probit} would treat any nonzero value as 1, but the two-step variance needs the 0/1 coding); recode first, e.g. {cmd:gen byte y01 = (y != 0)}.{p_end}
-{phang2}- {it:depvar}, the controls, the endogenous regressors, and the instruments must be disjoint.  An instrument that merely duplicates a control (e.g. the main effect of a {cmd:##} term) is dropped by the full-rank cleaning with a note.{p_end}
-{phang2}- {opt gmin()} may not exceed {opt gmax()}; {opt grid()} must be at least 2; {opt omega()} must be positive; {opt iterations()} must be at least 10.{p_end}
+{phang2}- {it:depvar}, the controls, the endogenous regressors, and the instruments must be disjoint.  An instrument that merely duplicates a control (e.g. the main effect of a {cmd:##} term) is dropped by the full-rank cleaning with a note.  An endogenous regressor belongs in one clause only.{p_end}
+{phang2}- {ul:Functions of an endogenous regressor are endogenous.}  A control such as {cmd:c.d#c.X} or {cmd:c.d#c.d}, or an instrument that contains {it:d}, is refused (v0.23.0; it used to enter the first stage of {it:d} itself).  Declare it with its own instruments, {cmd:(d c.d#c.X = z c.z#c.X)}; a lag ({cmd:L.d}) is a different variable and is allowed.{p_end}
+{phang2}- {ul:Generated variables hide functions.}  If {it:d}, or an AIE interactor, also enters through a variable generated beforehand (a log, a spline, a product with a third variable), {cmd:apexog} cannot know that it changes with it, and the effect leaves that part out.  Generated squares are recognised and refused; for anything else use factor-variable notation.{p_end}
+{phang2}- {ul:An AIE must be identified.}  If the controls absorb an interactor or its effect (a moderator that is constant within groups for which there is a full set of dummies, or a group in which it does not vary while its slope differs by group), the command stops (v0.23.0).  Earlier versions reported a number that depended on the order of the controls.{p_end}
+{phang2}- {opt gmin()} may not exceed {opt gmax()}; {opt grid()} must be at least 2; {opt omega()} must be positive; {opt iterations()} must be at least 10 and at most {cmd:c(max_matsize)}, the largest matrix this edition of Stata can return.{p_end}
 {phang2}- {opt firststage(probit)} needs a 0/1 endogenous regressor, {opt firststage(fprobit)} one in [0,1], and {opt firststage(poisson)} a nonnegative one.{p_end}
 {phang2}- {opt firststage(biprobit)} needs a 0/1 endogenous regressor that is the ONLY endogenous regressor.  An AIE target must interact it with an exogenous moderator (v0.22.0).  Several endogenous regressors, the endogenous-interaction clause {cmd:(c.d c.d#c.m = ...)}, an AIE of two exogenous variables, a {cmd:c.} prefix on the treatment in {opt target()}, or {opt estimator(biprobit)} stop with an explicit message.{p_end}
 {phang2}- {ul:Nonlinear first stages are approximations.}  With {opt firststage(probit)}, {opt fprobit}, or {opt poisson} the control function is Wooldridge's (2014, 2015) generalized residual.  It is consistent for the APE under his sufficiency assumption D(eps | z, d) = D(eps | GR) and a probit form for the outcome given GR, which does NOT hold under joint normality of the structural errors; there the two-step APE is biased, increasingly so in the endogeneity correlation (-2.7%, -11.6%, -50.6% at error correlations 0.3, 0.5, 0.8 in the large-N check under {help apexog##gr:Methods and formulas}).  {cmd:apexog} reproduces {cmd:cfprobit} exactly, so this is a property of the estimator, not of the implementation.  For a 0/1 treatment under joint normality use {opt firststage(biprobit)}; the results header carries the same note whenever one of these first stages is used.{p_end}
 {phang2}- {ul:gunits(structural) is a linear-first-stage conversion.}  The sigma_tilde rescaling behind {opt gunits(structural)} (and the "1 structural-latent unit of gamma = 1/sigma_tilde latent-index units" header line) is derived for a linear first stage.  With {opt firststage(probit)}, {opt fprobit}, or {opt poisson} Monte Carlo simulations put the correct offset at the UNSCALED structural gamma (Wald coverage at the true violation 0.936 vs 0.590 for binary d and 0.949 vs 0.877 for fractional d, raw gamma vs gamma/sqrt(1 - rho^2); zero-bias offset within 5% of the structural gamma), so the option should not be used with those first stages.  {cmd:apexog} accepts the combination but prints a warning line in the results header (results unchanged), and {cmd:e(stilde)} is then the linear formula evaluated on a generalized residual, not a conversion factor.  Elicit on the index scale or with {opt gunits(pr)} instead; see {help apexog##gunits:gunits()}.{p_end}
 {phang2}- {ul:gunits(structural) uses the baseline sigma_tilde.}  The conversion is exact only at gamma = 0, and with one continuous endogenous regressor, one instrument and a linear first stage a structural value at or beyond |pi_z|/sigma_v in absolute value has no unique index-scale counterpart.  {cmd:apexog} accepts such values but prints the limit and a warning in the results header (results unchanged).  With a 0/1 regressor and a linear first stage the conversion is not derived at all, and the header warns of that instead; see {help apexog##gunits:gunits()}.{p_end}
 {phang2}- {ul:A 0/1 endogenous regressor with a linear first stage is a descriptive fit.}  The control-function model assumes a linear first stage with a normal error independent of the instruments, which a binary treatment cannot satisfy.  {cmd:apexog} accepts the combination ({cmd:(d = z)} with a 0/1 {it:d} defaults to it; {cmd:(i.d = z)} selects the probit first stage) and reports the fitted discrete change with its two-step standard error, but the results header notes that the effect is a descriptive fitted contrast without a causal interpretation or a causal coverage claim.  When a causal reading is intended use {opt firststage(biprobit)} (joint normality) or {opt firststage(probit)} (control-function sufficiency).  For a 0/1 treatment inside an interaction use {opt firststage(biprobit)} with the treatment alone in the clause and the moderator among the controls (v0.22.0); the header note says so.{p_end}
-{phang2}- A first stage that drops observations (perfect prediction in a probit first stage) or leaves the control function undefined stops the command.  Perfect prediction or a collinear control function in the MAIN probit returns missing bounds with a warning instead.{p_end}
+{phang2}- A first stage that drops observations (perfect prediction in a probit first stage) or leaves the control function undefined stops the command.  Perfect prediction (also by a combination of regressors, v0.23.0) or a collinear control function in the MAIN probit gives a missing fit with a warning instead.{p_end}
+{phang2}- {ul:Lost fits.}  Grid points or draws that cannot be fitted are left out of the union or the percentiles, are counted in {cmd:e(n_failed)}, and give a warning.  UCI bounds are then a union over fewer points and may be too narrow for the box.  With {opt firststage(biprobit)} a fit whose error correlation ends at -1 or 1 counts as lost, because standard errors are not valid there.{p_end}
 {phang2}- Weights, the {cmd:svy} prefix, and {cmd:vce(bootstrap)} are not supported; wrap {cmd:apexog} in the {cmd:bootstrap} prefix for bootstrap inference.{p_end}
 {phang2}- Variable names are unabbreviated before use, so abbreviations work; names longer than 27 characters are truncated in {cmd:e(lb_}{it:endog}{cmd:)}/{cmd:e(ub_}{it:endog}{cmd:)} and in matrix column labels (Stata's 32-character name limit).{p_end}
 {phang2}- Options that belong to the other method ({opt gmin()}/{opt gmax()} with {cmd:ltz}; {opt mu()}/{opt omega()}/{opt distribution()}/{opt seed()} with {cmd:uci}) are ignored with a note.{p_end}
@@ -657,7 +681,7 @@ silently wrong answer:
 
 {pstd}
 {cmd:apexog} is an estimation command: it posts {cmd:e(b)} (the baseline,
-gamma = 0, target estimates -- one APE per endogenous regressor, or the
+gamma = 0, target estimates -- one APE per endogenous regressor other than a declared interaction, or the
 AIE), {cmd:e(V)} (their full two-step delta-method covariance,
 cross-target terms included), and {cmd:e(sample)}.  {cmd:test},
 {cmd:lincom}, {cmd:estimates store}, {cmd:... if e(sample)}, and replay
@@ -677,6 +701,7 @@ all work.  In addition it stores (common to both methods):
 {synopt:{cmd:e(ub_}{it:endog}{cmd:)}}upper bound of the APE interval (per endog){p_end}
 {synopt:{cmd:e(lb_aie)} / {cmd:e(ub_aie)}}lower/upper bound of the AIE interval (with {opt aie()}){p_end}
 {synopt:{cmd:e(N_clust)}}number of clusters (with {opt vce(cluster)}){p_end}
+{synopt:{cmd:e(n_failed)}}number of grid points ({cmd:uci}) or draws ({cmd:ltz}) that could not be fitted (v0.23.0){p_end}
 
 {p2col 5 20 24 2: Macros (additional in {opt aie()} mode)}{p_end}
 {synopt:{cmd:e(target)}}{cmd:ape} (default) or {cmd:aie}{p_end}
@@ -729,7 +754,7 @@ For {cmd:method = ltz}, also:
 {synopt:{cmd:e(gamma_pr_sim)}}{cmd:iterations x k} exact probability-scale value of each draw at its refit (see {help apexog##gunits:gunits()}){p_end}
 {synopt:{cmd:e(lo_pct_vec)} / {cmd:e(hi_pct_vec)}}{cmd:J x 1} convolved percentile bounds (= {cmd:e(lb_*)}/{cmd:e(ub_*)}){p_end}
 {synopt:{cmd:e(lo_prior_vec)} / {cmd:e(hi_prior_vec)}}{cmd:J x 1} prior-only percentile bounds (sensitivity band){p_end}
-{synopt:{cmd:e(sweep)}}(with {opt graphomega()}) {cmd:S x 6} delta-sweep matrix: delta, mu, lb, ub, lb_prior, ub_prior (first target){p_end}
+{synopt:{cmd:e(sweep)}}(with {opt graphomega()}) {cmd:S x 6} delta-sweep matrix: delta, mu, lb, ub, lb_prior, ub_prior (the AIE, or the first APE in {opt target()}){p_end}
 
 
 {marker methods}{...}
@@ -766,6 +791,37 @@ For each value of gamma, {cmd:apexog} re-fits the probit with
 {p 8 8 2}APE = mean(phi(eta_hat)) * beta_d_hat (continuous d){p_end}
 
 {p 8 8 2}APE = mean(Phi(eta_hat | d=1) - Phi(eta_hat | d=0)) (binary d){p_end}
+
+{marker terms}{...}
+{pstd}
+{ul:Regressors that contain another one (version 0.23.0).}  If {it:d} also enters
+through a declared interaction d*X with coefficient b_dX, a change in {it:d} moves
+both, and
+
+{p 8 8 2}APE = mean( phi(eta_hat) * (b_d + b_dX * X) ) (continuous d){p_end}
+
+{pstd}
+with the product set to X and to 0 at d = 1 and d = 0 when {it:d} is binary.  For an
+AIE of X and Z, let t_i be any other regressor term that depends on X or Z, with
+coefficient b_t.  Between two continuous interactors
+
+{p 8 8 2}AIE = mean( phi(eta) * (c - eta * a * b) ),{p_end}
+{p 8 8 2}a = b_X + b_XZ * Z + sum_t b_t * dt/dX,   b = b_Z + b_XZ * X + sum_t b_t * dt/dZ,   c = b_XZ + sum_t b_t * d2t/dXdZ;{p_end}
+
+{pstd}
+with a 0/1 interactor the terms are set to their values at 1 and at 0 instead.  The
+delta-method gradients have the corresponding entries for b_t.  Without such terms
+the formulas are the ones under {opt aie()}.  Estimates and standard errors of these
+cases agree with a calculation that takes every derivative numerically.
+
+{pstd}
+{ul:Fits that Stata's probit does not finish (version 0.23.0).}  If one observation's
+fitted probability of its own outcome falls below about 1e-9, {cmd:probit} floors it
+in the log likelihood but not in the gradient, its steps are rejected, and it stops
+with r(430) up to a few tenths of a standard error away from the maximum.  Such fits
+used to be lost.  {cmd:apexog} now continues from there with Newton steps on the exact
+log likelihood and accepts the result only at a zero gradient.  A maximum that does
+not exist (the regressors separate the outcomes) is reported as a failed fit.
 
 {pstd}
 Standard errors use the Murphy-Topel two-step sandwich:
