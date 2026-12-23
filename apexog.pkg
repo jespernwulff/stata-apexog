@@ -1,6 +1,8 @@
 v 3
 d 'APEXOG': module to estimate APE/AIE bounds in a control-function probit under plausibly-exogenous IVs (Conley, Hansen, & Rossi 2012)
 d
+d Distribution-Date: 20261223
+d
 d   apexog estimates Conley, Hansen, and Rossi's (2012)
 d  "plausibly exogenous" UCI and LTZ bounds with the Average Partial
 d   Effect (APE; probability scale) of an endogenous regressor in a
@@ -241,8 +243,6 @@ d
 d Author: Jesper N. Wulff, Department of Economics and Business Economics, Aarhus University
 d Support: email jwulff@econ.au.dk or https://github.com/jespernwulff/stata-apexog
 d License: MIT (https://github.com/jespernwulff/stata-apexog/blob/main/LICENSE)
-d
-d Distribution-Date: 20261223
 d
 f apexog.ado
 f apexog.sthlp
